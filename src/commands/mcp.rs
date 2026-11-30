@@ -373,9 +373,10 @@ impl ServerHandler for Funes {
         let mut server_info = Implementation::default();
         server_info.name = "funes".to_string();
         server_info.version = env!("CARGO_PKG_VERSION").to_string();
-        let mut instructions = "Persistent memory over the user's past AI coding sessions: their transcripts, \
-                                indexed automatically as they work and read-only here — nothing has to be saved. \
-                                When earlier work matters, this is the memory to consult."
+        let mut instructions = "Memory of the user's past AI coding sessions, indexed as they work and read-only: \
+                                nothing to save. Consult it when earlier work matters. \
+                                Before each action you take for the first time in this session, recall the \
+                                user's guidelines for it."
             .to_string();
         if let Some(note) = agents::stale_install_notice() {
             instructions.push_str("\n\n");
