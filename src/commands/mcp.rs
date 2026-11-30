@@ -4,13 +4,14 @@
 
 use super::recall;
 use super::target::Target;
-use crate::agents;
+use crate::{agents, inference};
 use anyhow::Result;
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::transport::stdio;
 use rmcp::{schemars, tool, tool_handler, tool_router, ServerHandler, ServiceExt};
+use std::time::Duration;
 
 // A request refuses a parameter its schema does not list: an agent reading the schema never sends
 // one, so an unknown field is the caller's bug, failed with the field named rather than ignored.
@@ -386,10 +387,25 @@ impl ServerHandler for Funes {
     }
 }
 
+/// How long the server keeps its models with no call asking for them. An agent holds its server
+/// open for the whole session, mostly idle, while the weights take about a gigabyte. Reloading them
+/// costs the next recall under a second.
+const MODELS_IDLE: Duration = Duration::from_secs(15 * 60);
+
 pub async fn run(memory: Option<String>) -> Result<()> {
+    tokio::spawn(release_idle_models());
     let service = Funes::new(memory).serve(stdio()).await?;
     service.waiting().await?;
     Ok(())
+}
+
+/// Release the models each time they go [`MODELS_IDLE`] unused, for as long as the server runs.
+async fn release_idle_models() {
+    let mut wait = MODELS_IDLE;
+    loop {
+        tokio::time::sleep(wait).await;
+        wait = inference::release_if_idle(MODELS_IDLE).await;
+    }
 }
 
 #[cfg(test)]
