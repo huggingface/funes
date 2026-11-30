@@ -39,7 +39,7 @@ impl MetalEmbedder {
         let tok = load_tokenizer(&dir)?;
         for (name, vals) in load_weights(&dir)? {
             if let Some((dims, vals)) = graph_layout(&name, vals) {
-                graphs.upload(name, dims, &vals);
+                graphs.upload(name, dims, &vals)?;
             }
         }
         Ok(Self { model, tok, graphs })
