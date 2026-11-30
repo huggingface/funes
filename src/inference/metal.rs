@@ -23,7 +23,7 @@ use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
 use objc2::{sel, AnyThread};
 use objc2_foundation::{NSArray, NSData, NSDictionary, NSNumber, NSObjectProtocol};
-use objc2_metal::{MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice};
+use objc2_metal::{MTLBuffer, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLResourceOptions};
 use objc2_metal_performance_shaders::MPSDataType;
 use objc2_metal_performance_shaders_graph::{
     MPSGraph, MPSGraphCompilationDescriptor, MPSGraphDevice, MPSGraphExecutable, MPSGraphOptimization,
@@ -72,10 +72,14 @@ struct Bucket {
 /// What an encoder keeps on the GPU: the device and its queue, its weights resident in fp16, and
 /// the graph compiled for each (batch, padded length) bucket.
 struct Graphs {
+    mtl: Retained<ProtocolObject<dyn MTLDevice>>,
     device: Retained<MPSGraphDevice>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     /// Each weight's shape in the graph and its data, resident on the GPU.
     weights: HashMap<String, (Vec<usize>, Retained<MPSGraphTensorData>)>,
+    /// The buffers the weights' data reads. MPSGraph does not say that tensor data keeps its buffer
+    /// alive, so they are kept here.
+    buffers: Vec<Retained<ProtocolObject<dyn MTLBuffer>>>,
     buckets: HashMap<(usize, usize), Bucket>,
 }
 
@@ -90,9 +94,9 @@ struct Inputs<'a> {
     w: &'a dyn Fn(&str) -> Result<Retained<MPSGraphTensor>>,
 }
 
-// SAFETY: the Metal device and command queue are thread-safe; the graphs, executables and tensor
-// data are only ever touched through `&mut self`, so moving an encoder to another thread never
-// shares them.
+// SAFETY: the Metal device and command queue are thread-safe. The graphs, executables, buffers and
+// tensor data are only ever touched through `&mut self`, so moving an encoder to another thread
+// never shares them.
 unsafe impl Send for Graphs {}
 
 /// The Metal device, where its MPSGraph has fused attention (macOS 15); otherwise what is missing.
@@ -112,25 +116,38 @@ impl Graphs {
         let queue = mtl.newCommandQueue().context("no Metal command queue")?;
         let device = unsafe { MPSGraphDevice::deviceWithMTLDevice(&mtl) };
         Ok(Self {
+            mtl,
             device,
             queue,
             weights: HashMap::new(),
+            buffers: Vec::new(),
             buckets: HashMap::new(),
         })
     }
 
     /// Put `vals` on the GPU in fp16, as the weight `name` the graphs take in shape `dims`.
-    fn upload(&mut self, name: String, dims: Vec<usize>, vals: &[f32]) {
-        let data = autoreleasepool(|_| unsafe {
-            MPSGraphTensorData::initWithDevice_data_shape_dataType(
+    fn upload(&mut self, name: String, dims: Vec<usize>, vals: &[f32]) -> Result<()> {
+        let bytes = f16_bytes(vals);
+        // Tensor data built on an `NSData` keeps the NSData and copies it to the GPU on its first
+        // run, which holds each weight twice. Tensor data built on a buffer reads the buffer.
+        let (buffer, data) = autoreleasepool(|_| unsafe {
+            let buffer = self.mtl.newBufferWithBytes_length_options(
+                NonNull::from(bytes.as_slice()).cast(),
+                bytes.len(),
+                MTLResourceOptions::StorageModeShared,
+            )?;
+            let data = MPSGraphTensorData::initWithMTLBuffer_shape_dataType(
                 MPSGraphTensorData::alloc(),
-                &self.device,
-                &NSData::from_vec(f16_bytes(vals)),
+                &buffer,
                 &shape(&dims),
                 MPSDataType::Float16,
-            )
-        });
+            );
+            Some((buffer, data))
+        })
+        .with_context(|| format!("no Metal buffer for {name}"))?;
+        self.buffers.push(buffer);
         self.weights.insert(name, (dims, data));
+        Ok(())
     }
 
     /// One forward over `b` sequences padded to `l`: `ids` and `mask` are [b·l], row-major. Runs the

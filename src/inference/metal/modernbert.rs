@@ -44,7 +44,7 @@ impl MetalReranker {
                 head.insert(name, vals);
             } else {
                 let (dims, vals) = graph_layout(&name, vals);
-                graphs.upload(name, dims, &vals);
+                graphs.upload(name, dims, &vals)?;
             }
         }
         Ok(Self { tok, graphs, head })
