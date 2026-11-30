@@ -15,6 +15,7 @@ pub mod metal;
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context, Result};
 use tokio::sync::{Mutex, OnceCell};
@@ -133,19 +134,23 @@ pub fn reranker() -> Result<Box<dyn Reranker>> {
     Ok(Box::new(DefaultReranker::new()?))
 }
 
-/// The embedder of each model, and the reranker once a rerank has asked for it, loaded once and
-/// shared. Loading a model is the costly part of a search, so a long-lived process (the MCP server)
-/// pays it on the first call and reuses the models after, and a search that never reranks never
-/// loads the reranker. The `Mutex` serializes the calls (the models run with `&mut`), which is
-/// fine: the work is CPU-bound and the server's calls are serial anyway.
+/// The embedder of each model, and the reranker once a rerank has asked for it, loaded on first use
+/// and shared until [`release_if_idle`] drops them. Loading a model is the costly part of a search,
+/// so a long-lived process (the MCP server) pays it on the first call and reuses the models after,
+/// and a search that never reranks never loads the reranker. The `Mutex` serializes the calls (the
+/// models run with `&mut`), which is fine: the work is CPU-bound and the server's calls are serial
+/// anyway.
 #[derive(Default)]
 struct Models {
     embedders: HashMap<EmbeddingModel, Box<dyn Embedder>>,
     reranker: Option<Box<dyn Reranker>>,
+    /// When a call last asked for a model.
+    used: Option<Instant>,
 }
 
 impl Models {
     fn embedder(&mut self, model: EmbeddingModel) -> Result<&mut dyn Embedder> {
+        self.used = Some(Instant::now());
         let embedder = match self.embedders.entry(model) {
             Entry::Occupied(e) => e.into_mut(),
             Entry::Vacant(e) => e.insert(embedder(model)?),
@@ -155,10 +160,22 @@ impl Models {
 
     /// The reranker, built on its first use.
     fn reranker(&mut self) -> Result<&mut dyn Reranker> {
+        self.used = Some(Instant::now());
         if self.reranker.is_none() {
             self.reranker = Some(reranker()?);
         }
         Ok(self.reranker.as_deref_mut().expect("built above"))
+    }
+
+    fn release_if_idle(&mut self, idle: Duration) -> Duration {
+        let left = self
+            .used
+            .map_or(Duration::ZERO, |used| idle.saturating_sub(used.elapsed()));
+        if !left.is_zero() {
+            return left;
+        }
+        *self = Models::default();
+        idle
     }
 }
 
@@ -177,6 +194,12 @@ pub async fn embed_query(model: EmbeddingModel, query: &str) -> Result<Vec<f32>>
 /// Score each doc against `query` with the shared reranker, loaded on first use.
 pub async fn rerank(query: &str, docs: &[&str]) -> Result<Vec<f32>> {
     models().await.lock().await.reranker()?.rerank(query, docs)
+}
+
+/// Drop the shared models once none has been asked for in `idle`, so the next call loads them
+/// again. Returns how long from now until they would be: `idle` when there is nothing to drop.
+pub async fn release_if_idle(idle: Duration) -> Duration {
+    models().await.lock().await.release_if_idle(idle)
 }
 
 /// Resolve a snapshot dir for `repo` (e.g. "BAAI/bge-small-en-v1.5") in the standard HF cache,
@@ -347,6 +370,24 @@ mod tests {
             self.seen.extend(texts.iter().map(|t| t.to_string()));
             Ok(vec![vec![0.0]; texts.len()])
         }
+    }
+
+    #[test]
+    fn idle_models_are_dropped_and_used_ones_kept() {
+        let mut models = Models::default();
+        let model = EmbeddingModel::BgeSmallEn;
+        models.embedders.insert(
+            model,
+            Box::new(Recorder {
+                model,
+                seen: Vec::new(),
+            }),
+        );
+        models.used = Some(Instant::now());
+        assert!(models.release_if_idle(Duration::from_secs(3600)) > Duration::ZERO);
+        assert_eq!(models.embedders.len(), 1);
+        models.release_if_idle(Duration::ZERO);
+        assert!(models.embedders.is_empty());
     }
 
     #[test]
