@@ -372,10 +372,18 @@ mod tests {
         }
     }
 
-    #[test]
-    fn idle_models_are_dropped_and_used_ones_kept() {
+    struct Indifferent;
+
+    impl Reranker for Indifferent {
+        fn rerank(&mut self, _query: &str, docs: &[&str]) -> Result<Vec<f32>> {
+            Ok(vec![0.0; docs.len()])
+        }
+    }
+
+    /// A cache with a stand-in for each model and no use recorded: asking it for a model loads
+    /// nothing, and is the only thing that can record one.
+    fn stand_ins(model: EmbeddingModel) -> Models {
         let mut models = Models::default();
-        let model = EmbeddingModel::BgeSmallEn;
         models.embedders.insert(
             model,
             Box::new(Recorder {
@@ -383,11 +391,29 @@ mod tests {
                 seen: Vec::new(),
             }),
         );
-        models.used = Some(Instant::now());
-        assert!(models.release_if_idle(Duration::from_secs(3600)) > Duration::ZERO);
-        assert_eq!(models.embedders.len(), 1);
+        models.reranker = Some(Box::new(Indifferent));
+        models
+    }
+
+    #[test]
+    fn idle_models_are_dropped_and_used_ones_kept() {
+        let model = EmbeddingModel::BgeSmallEn;
+        let hour = Duration::from_secs(3600);
+        let held = |models: &Models| (models.embedders.len(), models.reranker.is_some());
+
+        let mut models = stand_ins(model);
+        models.embedder(model).unwrap();
+        assert!(models.release_if_idle(hour) > Duration::ZERO);
+        assert_eq!(held(&models), (1, true));
+
+        let mut models = stand_ins(model);
+        models.reranker().unwrap();
+        assert!(models.release_if_idle(hour) > Duration::ZERO);
+        assert_eq!(held(&models), (1, true));
+
         models.release_if_idle(Duration::ZERO);
-        assert!(models.embedders.is_empty());
+        assert_eq!(held(&models), (0, false));
+        assert_eq!(models.release_if_idle(hour), hour);
     }
 
     #[test]
