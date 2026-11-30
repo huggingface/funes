@@ -8,7 +8,7 @@
 use super::push;
 use super::target::Target;
 use crate::chunk;
-use crate::inference::{self, Embedder, EmbeddingModel, Reranker};
+use crate::inference::{self, EmbeddingModel};
 use crate::memory::dataset::{self, RecordBatch};
 use crate::memory::{Memory, MemoryState};
 use crate::traces;
@@ -16,10 +16,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, NaiveDate, Utc};
 use lance::Dataset;
 use std::cmp::Reverse;
-use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::OnceCell;
 
 /// Columns a [`Hit`] needs from a search scan.
 const HIT_COLS: &[&str] = &[
@@ -352,42 +351,6 @@ pub fn memory_hint(read: Option<&str>) -> String {
     }
 }
 
-/// The embedder of each model, and the reranker once a rerank has asked for it, loaded once and
-/// shared. Loading a model is the costly part of a recall, so a long-lived process (the MCP server)
-/// pays it on the first call and reuses the models after, and a search that never reranks never
-/// loads the reranker. The `Mutex` serializes recalls (the models run with `&mut`), which is fine:
-/// the work is CPU-bound and the server's calls are serial anyway.
-#[derive(Default)]
-struct Models {
-    embedders: HashMap<EmbeddingModel, Box<dyn Embedder>>,
-    reranker: Option<Box<dyn Reranker>>,
-}
-
-impl Models {
-    fn embedder(&mut self, model: EmbeddingModel) -> Result<&mut dyn Embedder> {
-        let embedder = match self.embedders.entry(model) {
-            Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(inference::embedder(model)?),
-        };
-        Ok(embedder.as_mut())
-    }
-
-    /// The reranker, built on its first use.
-    fn reranker(&mut self) -> Result<&mut dyn Reranker> {
-        if self.reranker.is_none() {
-            self.reranker = Some(inference::reranker()?);
-        }
-        Ok(self.reranker.as_deref_mut().expect("built above"))
-    }
-}
-
-static MODELS: OnceCell<Mutex<Models>> = OnceCell::const_new();
-
-/// The shared model cache, built on first use.
-async fn models() -> &'static Mutex<Models> {
-    MODELS.get_or_init(|| async { Mutex::new(Models::default()) }).await
-}
-
 /// A recall's defaults, owned here so the CLI and the MCP server search the same way.
 pub const DEFAULT_K: usize = 8;
 pub const DEFAULT_CANDIDATES: usize = 30;
@@ -601,7 +564,7 @@ impl Search {
             .qv
             .get_or_try_init(|| async {
                 progress("loading model…");
-                let qv = models().await.lock().await.embedder(model)?.embed_query(&self.query)?;
+                let qv = inference::embed_query(model, &self.query).await?;
                 Ok::<_, anyhow::Error>((model, qv))
             })
             .await?;
@@ -658,12 +621,7 @@ impl Search {
         let mut scored: Vec<(usize, f64)> = if reranks(k, hits.len()) {
             let docs: Vec<&str> = hits.iter().map(|(_, h)| h.text.as_str()).collect();
             progress(&format!("reranking {} candidates…", docs.len()));
-            let scores = models()
-                .await
-                .lock()
-                .await
-                .reranker()?
-                .rerank(self.query.as_str(), &docs)?;
+            let scores = inference::rerank(&self.query, &docs).await?;
             scores
                 .iter()
                 .enumerate()

@@ -1,19 +1,23 @@
 //! The inference backend behind funes' two model operations — embedding and reranking. The rest of
-//! funes talks to these traits via the [`embedder`]/[`reranker`] factories, never a concrete ML
-//! stack, so an alternative backend slots in behind the same interface. The backend is chosen at
-//! build time in one place — the `Default*` aliases below: default build → BLAS (a from-scratch
-//! forward on Accelerate/faer); `--no-default-features --features onnx` → fastembed/ort. On macOS
-//! the default build also carries `metal`, the same encoders on the GPU, which [`embedder`] and
-//! [`reranker`] hand their bulk calls to (see [`metal::Hybrid`] and [`metal::HybridReranker`]).
+//! funes talks to these traits via the [`embedder`]/[`reranker`] factories, or the models
+//! [`embed_query`] and [`rerank`] share, never a concrete ML stack, so an alternative backend slots
+//! in behind the same interface. The backend is chosen at build time in one place — the `Default*`
+//! aliases below: default build → BLAS (a from-scratch forward on Accelerate/faer);
+//! `--no-default-features --features onnx` → fastembed/ort. On macOS the default build also
+//! carries `metal`, the same encoders on the GPU, which [`embedder`] and [`reranker`] hand their
+//! bulk calls to (see [`metal::Hybrid`] and [`metal::HybridReranker`]).
 
 #[cfg(feature = "blas")]
 pub mod blas;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 pub mod metal;
 
+use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
+use tokio::sync::{Mutex, OnceCell};
 
 // The single backend-selection point. One of these alias pairs is compiled; the factories below
 // box whichever it names. When both backends are compiled in (the backend benchmark builds that
@@ -127,6 +131,52 @@ pub fn reranker() -> Result<Box<dyn Reranker>> {
     return Ok(Box::new(metal::HybridReranker::new()?));
     #[allow(unreachable_code)]
     Ok(Box::new(DefaultReranker::new()?))
+}
+
+/// The embedder of each model, and the reranker once a rerank has asked for it, loaded once and
+/// shared. Loading a model is the costly part of a search, so a long-lived process (the MCP server)
+/// pays it on the first call and reuses the models after, and a search that never reranks never
+/// loads the reranker. The `Mutex` serializes the calls (the models run with `&mut`), which is
+/// fine: the work is CPU-bound and the server's calls are serial anyway.
+#[derive(Default)]
+struct Models {
+    embedders: HashMap<EmbeddingModel, Box<dyn Embedder>>,
+    reranker: Option<Box<dyn Reranker>>,
+}
+
+impl Models {
+    fn embedder(&mut self, model: EmbeddingModel) -> Result<&mut dyn Embedder> {
+        let embedder = match self.embedders.entry(model) {
+            Entry::Occupied(e) => e.into_mut(),
+            Entry::Vacant(e) => e.insert(embedder(model)?),
+        };
+        Ok(embedder.as_mut())
+    }
+
+    /// The reranker, built on its first use.
+    fn reranker(&mut self) -> Result<&mut dyn Reranker> {
+        if self.reranker.is_none() {
+            self.reranker = Some(reranker()?);
+        }
+        Ok(self.reranker.as_deref_mut().expect("built above"))
+    }
+}
+
+static MODELS: OnceCell<Mutex<Models>> = OnceCell::const_new();
+
+/// The shared model cache, built on first use.
+async fn models() -> &'static Mutex<Models> {
+    MODELS.get_or_init(|| async { Mutex::new(Models::default()) }).await
+}
+
+/// Embed `query` with the shared embedder of `model`, loaded on first use.
+pub async fn embed_query(model: EmbeddingModel, query: &str) -> Result<Vec<f32>> {
+    models().await.lock().await.embedder(model)?.embed_query(query)
+}
+
+/// Score each doc against `query` with the shared reranker, loaded on first use.
+pub async fn rerank(query: &str, docs: &[&str]) -> Result<Vec<f32>> {
+    models().await.lock().await.reranker()?.rerank(query, docs)
 }
 
 /// Resolve a snapshot dir for `repo` (e.g. "BAAI/bge-small-en-v1.5") in the standard HF cache,
