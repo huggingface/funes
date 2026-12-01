@@ -51,7 +51,7 @@ pub(crate) async fn resolve_named(spec: &str) -> Result<Option<Resolved>> {
 /// left as it is.
 pub async fn run(spec: &str) -> Result<()> {
     // `local` always runs: a host with no record may have agents an older funes bound elsewhere.
-    if memory::binding()?.is_some_and(|bound| memory::names(spec, &bound)) {
+    if spec.trim() != "local" && memory::binding()?.is_some_and(|bound| memory::names(spec, &bound)) {
         return Ok(());
     }
     let resolved = resolve_named(spec).await?;
