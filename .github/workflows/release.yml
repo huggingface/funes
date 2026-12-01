@@ -141,8 +141,11 @@ jobs:
       # Everything the bare container lacks: compilers and binutils, git for checkout/rust-cache,
       # perl for the version stamp, curl/ca-certificates for the toolchain installs, wget for
       # setup-mold, cmake for zstd-sys, zstd for rust-cache compression, protoc used by lance.
+      # They come from the Azure mirror the hosted runners use: the image's default,
+      # archive.ubuntu.com, is not always reachable from them.
       - name: Install build dependencies
         run: |
+          sed -i -E 's#http://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#' /etc/apt/sources.list
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y \
             build-essential git perl curl ca-certificates cmake wget zstd protobuf-compiler
