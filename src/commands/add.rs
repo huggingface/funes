@@ -40,8 +40,8 @@ pub async fn run(id: &str, memory: Option<&str>, from: Option<&str>) -> Result<(
     let root = registry::default_root()?;
     let refresh = !root.join(id).is_dir() || from.is_some() || registry::refreshes_on_every_run(&root, id);
     let prepared = prepare_agent(id, refresh, from).await?;
-    // On a local host, naming a memory binds the host to it, as `funes bind` does. Naming none, the
-    // agent takes the host's.
+    // Naming a memory binds the host to it, as `funes bind` does. Naming none, the agent takes
+    // the host's.
     let (resolved, binds) = match memory {
         Some(spec) => (bind::resolve_named(spec).await?, true),
         None => adopt_host_memory(&root, id).await?,
