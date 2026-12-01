@@ -235,7 +235,7 @@ enum Cmd {
     /// has a local memory it has never published there. On a host bound to that memory already,
     /// does nothing. `local` unbinds.
     Bind {
-        /// The memory — an `<org>/<repo>` shorthand, an `hf://…` URI, a local path, or `local`.
+        /// The memory — an `<org>/<repo>` shorthand, an `hf://…` URI, or `local`.
         #[arg(value_name = "MEMORY")]
         memory: String,
     },

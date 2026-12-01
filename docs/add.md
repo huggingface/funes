@@ -61,6 +61,8 @@ funes bind <user|org>/other-memory         # every installed agent follows
 funes bind local                           # back to the local memory, every agent following
 ```
 
+- A memory the Hub won't show (no token, or one without access) is refused, and so is one the Hub
+  can't be reached for while the host is bound to another.
 - A memory that does not exist on the Hub yet: `funes add` offers to create it (default no, to
   catch typos). Repositories funes creates are **private**. An existing repository keeps its
   visibility.

@@ -270,6 +270,7 @@ async fn offer_hub_memory() -> Result<Option<Resolved>> {
             eprintln!("can't reach the Hub right now — staying local; re-run when you're online.");
             Ok(None)
         }
+        Reachability::Unauthorized => Err(Memory::parse(&uri).unauthorized_error()),
         Reachability::Missing => {
             if confirm(
                 &format!("Create {memory} as a private dataset for your memory? [Y/n] "),
