@@ -81,7 +81,7 @@ Re-running `funes add <agent>` does the same for one agent, and always re-runs i
 ```bash
 funes add codex                                                  # on the host's memory, at the catalog's newest release
 funes add codex <user|org>/funes-memory                          # binds the host first
-funes remove codex && funes add codex <user|org>/funes-memory    # from a clean slate
+funes remove codex && funes add codex                            # from a clean slate, on the host's memory
 ```
 
 When an install no longer fits this funes, every read starts with a `note:` line naming the
