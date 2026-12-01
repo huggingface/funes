@@ -13,6 +13,8 @@ mod support;
 use funes::inference::EmbeddingModel;
 use funes::memory::dataset;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -27,6 +29,20 @@ expect {
     -re {Trust it\? \[y/N\] $} { send "y\r"; exp_continue }
     -re {Proceed\? \[Y/n\] $} { send "y\r"; exp_continue }
     -re {\[E/m\] $} { send "\r"; exp_continue }
+    eof
+}
+lassign [wait] pid spawn_id os_error status
+exit $status
+"#;
+
+/// The same, accepting to keep the memory on the Hub.
+const ANSWER_YES_TO_THE_HUB: &str = r#"
+set timeout 120
+spawn {*}$argv
+expect {
+    -re {Trust it\? \[y/N\] $} { send "y\r"; exp_continue }
+    -re {across machines\? \[Y/n\] $} { send "y\r"; exp_continue }
+    -re {Proceed\? \[Y/n\] $} { send "y\r"; exp_continue }
     eof
 }
 lassign [wait] pid spawn_id os_error status
@@ -1521,6 +1537,112 @@ fn bind_makes_every_installed_agent_follow() {
     assert!(said.contains("this host is local: clyde, dotty follow."), "{said}");
     assert!(!bound.exists());
     assert_eq!(fs::read_to_string(&log).unwrap().matches("add\n").count(), 2);
+}
+
+/// `funes bind` records only a memory it could check: a bare word, a memory the Hub refuses to show,
+/// and one it can't reach while the host is bound to another leave the host as it was.
+#[test]
+fn bind_refuses_a_memory_it_cannot_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let funes_home = tmp.path().join("funes");
+    let log = tmp.path().join("setup.log");
+    fs::create_dir_all(&home).unwrap();
+    let bound = funes_home.join("bound");
+
+    let out = funes(&home, &funes_home, &log, &["bind", "codex"]);
+    assert!(
+        !out.status.success() && stderr(&out).contains("\"codex\" is not a memory"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!bound.exists());
+
+    let hub = format!("HF_ENDPOINT={}", hub_refusing("401 Unauthorized"));
+    let out = run(
+        &["env", &hub, env!("CARGO_BIN_EXE_funes"), "bind", "acme/memory"],
+        &home,
+        &funes_home,
+        &log,
+    );
+    assert!(
+        !out.status.success() && stderr(&out).contains("not authorized to read hf://datasets/acme/memory"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!bound.exists());
+
+    let memory = tmp.path().join("team-memory");
+    let memory = memory.to_str().unwrap();
+    support::assert_success(&funes(&home, &funes_home, &log, &["bind", memory]));
+    let out = funes_offline_at_a_terminal(&home, &funes_home, &log, &["bind", "acme/memory"]);
+    let transcript = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success() && transcript.contains("is unreachable right now"),
+        "{transcript}"
+    );
+    assert_eq!(fs::read_to_string(&bound).unwrap().trim(), memory);
+}
+
+/// The memory a first add offers on the Hub is checked as `funes bind` checks one: refused, it
+/// stops the add before anything is installed or bound.
+#[test]
+fn a_refused_hub_memory_stops_the_add_that_offered_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let funes_home = tmp.path().join("funes");
+    let log = tmp.path().join("setup.log");
+    bundle(&home.join("integrations/clyde"), "clyde", 1, "");
+    let script = home.join("answers.exp");
+    fs::write(&script, ANSWER_YES_TO_THE_HUB).unwrap();
+    let script = script.to_str().unwrap();
+    let hub = format!("HF_ENDPOINT={}", hub_refusing("403 Forbidden"));
+
+    let argv = [
+        "expect",
+        "-f",
+        script,
+        "--",
+        "env",
+        "-u",
+        "HF_HUB_DISABLE_IMPLICIT_TOKEN",
+        "HF_TOKEN=hf_test",
+        &hub,
+        env!("CARGO_BIN_EXE_funes"),
+        "add",
+        "clyde",
+    ];
+    let out = run(&argv, &home, &funes_home, &log);
+    let transcript = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !out.status.success() && transcript.contains("not authorized to read hf://datasets/tester/funes-memory"),
+        "{transcript}"
+    );
+    assert!(!log.exists(), "setup ran");
+    assert!(!funes_home.join("bound").exists());
+}
+
+/// A Hub that takes any token for `tester`'s and answers every other request with `refusal`.
+fn hub_refusing(refusal: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0; 8192];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let response = if request[..read].starts_with(b"GET /api/whoami-v2 ") {
+                let body = r#"{"name":"tester"}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                format!("HTTP/1.1 {refusal}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    format!("http://{address}")
 }
 
 /// `funes bind local` forgets what an older funes noted beside the agents, even beside one whose

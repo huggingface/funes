@@ -32,10 +32,17 @@ pub(crate) struct Resolved {
 pub(crate) async fn resolve_named(spec: &str) -> Result<Option<Resolved>> {
     match spec.trim() {
         "" | "local" => Ok(None),
-        spec => Ok(Some(Resolved {
-            memory: spec.to_string(),
-            created: ensure_remote_exists(spec).await?,
-        })),
+        spec => {
+            // An absolute path stays a memory, for the tests. A bare word is a mistyped name, or an
+            // agent's id.
+            if matches!(Memory::parse(spec), Memory::Local { path } if !path.is_absolute()) {
+                bail!("{spec:?} is not a memory — name one as `<org>/<repo>` or an `hf://…` URI");
+            }
+            Ok(Some(Resolved {
+                memory: spec.to_string(),
+                created: ensure_remote_exists(spec).await?,
+            }))
+        }
     }
 }
 
@@ -224,15 +231,19 @@ fn are(ids: &[String]) -> String {
     format!("{} {}", ids.join(", "), if ids.len() == 1 { "is" } else { "are" })
 }
 
-/// Validate an explicitly-named memory: fine if it exists or the Hub is unreachable; offer to create
-/// it if missing (default **no**, to catch typos). Returns whether it created the repo.
+/// Validate an explicitly-named memory, and return whether it created the repo. It is refused when
+/// the Hub won't show it, or can't be reached while the host is bound to another memory. A missing
+/// one is offered to be created (default **no**, to catch typos).
 async fn ensure_remote_exists(remote: &str) -> Result<bool> {
     let target = Memory::parse(remote);
     let Memory::Remote { uri } = &target else {
         return Ok(false); // a local path — nothing to check on the Hub
     };
     match memory::remote_reachability(uri).await {
-        Reachability::Ok | Reachability::Offline => Ok(false),
+        Reachability::Ok => Ok(false),
+        Reachability::Offline if memory::binding()?.is_some() => Err(target.offline_error()),
+        Reachability::Offline => Ok(false),
+        Reachability::Unauthorized => Err(target.unauthorized_error()),
         Reachability::Missing => {
             let (owner, name, _) = hub::parse_hf(uri)?;
             if std::io::stdin().is_terminal()
