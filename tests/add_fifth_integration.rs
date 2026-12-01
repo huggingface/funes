@@ -1543,6 +1543,27 @@ fn bind_makes_every_installed_agent_follow() {
     assert_eq!(fs::read_to_string(&log).unwrap().matches("add\n").count(), 2);
 }
 
+/// `funes bind local` unbinds a host bound to the path of its own local memory.
+#[test]
+fn bind_local_unbinds_a_host_bound_to_the_local_memory_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let funes_home = tmp.path().join("funes");
+    let log = tmp.path().join("setup.log");
+    fs::create_dir_all(&home).unwrap();
+    let memory = funes_home.join("memory");
+    let bound = funes_home.join("bound");
+
+    support::assert_success(&funes(&home, &funes_home, &log, &["bind", memory.to_str().unwrap()]));
+    assert!(bound.exists());
+
+    let out = funes(&home, &funes_home, &log, &["bind", "local"]);
+    support::assert_success(&out);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("this host is local."), "{said}");
+    assert!(!bound.exists());
+}
+
 /// `funes bind` records only a memory it could check: a bare word, a memory the Hub refuses to show,
 /// and one it can't reach while the host is bound to another leave the host as it was.
 #[test]
