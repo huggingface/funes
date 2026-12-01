@@ -31,7 +31,7 @@ pub(crate) struct Resolved {
 /// `local`.
 pub(crate) async fn resolve_named(spec: &str) -> Result<Option<Resolved>> {
     match spec.trim() {
-        "" | "local" => Ok(None),
+        "local" => Ok(None),
         spec => {
             // An absolute path stays a memory, for the tests. A bare word is a mistyped name, or an
             // agent's id.

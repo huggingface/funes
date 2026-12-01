@@ -236,7 +236,7 @@ enum Cmd {
     /// does nothing. `local` unbinds.
     Bind {
         /// The memory — an `<org>/<repo>` shorthand, an `hf://…` URI, or `local`.
-        #[arg(value_name = "MEMORY")]
+        #[arg(value_name = "MEMORY", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         memory: String,
     },
     /// Add funes to a coding agent.
@@ -272,7 +272,7 @@ struct AddMemory {
     /// Memory to bind a local host to first, as `funes bind` does — `<org>/<repo>` or an `hf://…`
     /// URI. A bound host takes only the memory it is bound to. Omitted, the agent takes the host's
     /// memory.
-    #[arg(value_name = "MEMORY")]
+    #[arg(value_name = "MEMORY", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     memory: Option<String>,
 }
 
@@ -518,6 +518,13 @@ mod tests {
         for flag in ["--compact", "--force-reindex"] {
             let cli = Cli::try_parse_from(["funes", "push", "org/memory", flag]).unwrap();
             assert!(matches!(cli.cmd, Cmd::Push { compact: true, .. }), "{flag}");
+        }
+    }
+
+    #[test]
+    fn an_empty_memory_is_a_usage_error() {
+        for args in [&["funes", "bind", ""][..], &["funes", "add", "claude", ""]] {
+            assert!(Cli::try_parse_from(args).is_err(), "{args:?}");
         }
     }
 }
