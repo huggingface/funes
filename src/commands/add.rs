@@ -25,7 +25,11 @@ pub async fn run(id: &str, memory: Option<&str>, from: Option<&str>) -> Result<(
         bail!("{id:?} is not an integration id (lowercase [a-z0-9_-])");
     }
     // A memory named on a bound host is the bound one, or a typo that would move every agent.
+    // `local` is `funes bind`'s alone, kept there for compatibility.
     let memory = match (memory, memory::binding()?) {
+        (Some(spec), _) if spec.trim() == "local" => {
+            bail!("{spec:?} is not a memory to bind — `funes add {id}` adds {id} on this host's memory")
+        }
         (Some(spec), Some(bound)) if memory::names(spec, &bound) => None,
         (Some(spec), Some(bound)) => bail!(
             "this host is bound to {bound} — `funes add {id}` adds {id} on it, and `funes bind {spec}` \
@@ -47,10 +51,7 @@ pub async fn run(id: &str, memory: Option<&str>, from: Option<&str>) -> Result<(
         let integration = prepared.install(registry_root)?;
         setup_add(&integration, memory.as_deref()).with_context(|| {
             format!("the {id} integration is not set up: fix what it says, then run `funes add {id}` again")
-        })?;
-        // The note an older funes kept beside the agent is obsolete once its setup ran on the
-        // host's memory; left, a later bare add would bind the host to it again.
-        registry::bind(registry_root, id, None)
+        })
     };
     bootstrap_add(id, resolved, binds, install).await
 }

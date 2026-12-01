@@ -269,9 +269,9 @@ enum Cmd {
 // The `[MEMORY]` positional of `add`; the user-facing help comes from the field doc below.
 #[derive(Args)]
 struct AddMemory {
-    /// Memory to bind a local host to first, as `funes bind` does — `<org>/<repo>`, an `hf://…` URI,
-    /// or `local`. A bound host takes only the memory it is bound to. Omitted, the agent takes the
-    /// host's memory.
+    /// Memory to bind a local host to first, as `funes bind` does — `<org>/<repo>` or an `hf://…`
+    /// URI. A bound host takes only the memory it is bound to. Omitted, the agent takes the host's
+    /// memory.
     #[arg(value_name = "MEMORY")]
     memory: Option<String>,
 }
