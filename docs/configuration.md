@@ -101,6 +101,6 @@ file-grained cache design and cold-versus-warm behavior.
 | `COLUMNS` | Human-rendering width, clamped to 40–120 columns. |
 
 The host's binding is `$FUNES_HOME/bound`, written by `funes bind` alone, which `funes add <agent>
-<memory>` runs first. Each agent's registration carries a copy, kept in step by `bind` re-running
-the setups. `funes bind local` unbinds; `funes remove <agent>` removes that agent integration
-without touching the binding or the memory.
+<memory>` runs first on a local host. Each agent's registration carries a copy, kept in step by
+`bind` re-running the setups. `funes bind local` unbinds; `funes remove <agent>` removes that agent
+integration without touching the binding or the memory.

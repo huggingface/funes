@@ -336,6 +336,11 @@ pub fn binding_at(path: &Path) -> Result<Option<String>> {
     }
 }
 
+/// Whether `spec` names the memory `bound`, in either spelling of a remote.
+pub fn names(spec: &str, bound: &str) -> bool {
+    Memory::parse(spec.trim()).label() == Memory::parse(bound).label()
+}
+
 /// Bind this host to `memory`, as typed; `None` makes it local.
 pub fn bind(memory: Option<&str>) -> Result<()> {
     bind_at(&home::bound_file(), memory)
