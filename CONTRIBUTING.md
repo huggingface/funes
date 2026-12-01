@@ -135,7 +135,7 @@ test account or isolated agent configuration:
 
 ```bash
 funes index --check /path/to/converted-turns
-funes add <id> local --from /absolute/path/to/bundle
+funes add <id> --from /absolute/path/to/bundle
 funes remove <id>
 ```
 

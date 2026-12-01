@@ -51,8 +51,8 @@ publishing, publishes to. `funes bind` sets it, every installed agent following,
 push to a memory this host never pushed to, which the hooks refuse ([push.md](push.md)). On a host
 bound to that memory already, it does nothing. On a local host, `funes add <agent> <memory>` binds
 the same way before installing the agent. On a bound host, it takes only the memory the host is
-bound to, so a typo moves no agent. The memory is an `<org>/<repo>` shorthand, a full `hf://…` URI,
-or `local`.
+bound to, so a typo moves no agent. The memory is an `<org>/<repo>` shorthand or a full `hf://…`
+URI.
 
 ```bash
 funes add claude <user|org>/funes-memory   # binds this host, then installs claude on it

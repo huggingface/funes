@@ -497,6 +497,19 @@ fn a_bare_re_add_keeps_the_memory_bound_and_a_named_one_changes_nothing() {
     let bound = || fs::read_to_string(&binding).ok().map(|text| text.trim().to_string());
     let memory = tmp.path().join("team-memory");
     let memory = memory.to_str().unwrap();
+    // `local` is refused before anything runs, on a host bound to no memory as on a bound one.
+    let refuses_local = || {
+        let out = funes(&home, &funes_home, &log, &["add", "clyde", "local"]);
+        let err = stderr(&out);
+        assert!(
+            !out.status.success() && err.contains("\"local\" is not a memory to bind"),
+            "{err}"
+        );
+        assert!(!log.exists(), "setup ran");
+    };
+
+    refuses_local();
+    assert!(bound().is_none());
 
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde", memory]);
     let transcript = String::from_utf8_lossy(&out.stdout);
@@ -520,21 +533,22 @@ fn a_bare_re_add_keeps_the_memory_bound_and_a_named_one_changes_nothing() {
     );
     assert_eq!(bound().as_deref(), Some(memory));
 
-    // On a bound host, another memory or `local` is refused before anything runs: `funes bind`
-    // changes the memory.
-    for other in ["acme/other", "local"] {
-        fs::remove_file(&log).ok();
-        let out = funes(&home, &funes_home, &log, &["add", "clyde", other]);
-        let err = stderr(&out);
-        assert!(
-            !out.status.success()
-                && err.contains(&format!("this host is bound to {memory}"))
-                && err.contains(&format!("`funes bind {other}`")),
-            "{err}"
-        );
-        assert!(!log.exists(), "setup ran");
-        assert_eq!(bound().as_deref(), Some(memory));
-    }
+    // On a bound host, another memory is refused before anything runs: `funes bind` changes the
+    // memory.
+    fs::remove_file(&log).unwrap();
+    let out = funes(&home, &funes_home, &log, &["add", "clyde", "acme/other"]);
+    let err = stderr(&out);
+    assert!(
+        !out.status.success()
+            && err.contains(&format!("this host is bound to {memory}"))
+            && err.contains("`funes bind acme/other`"),
+        "{err}"
+    );
+    assert!(!log.exists(), "setup ran");
+    assert_eq!(bound().as_deref(), Some(memory));
+
+    refuses_local();
+    assert_eq!(bound().as_deref(), Some(memory));
 }
 
 /// A setup that fails leaves the host bound as asked: the binding is the host's, and the next run
@@ -1460,18 +1474,8 @@ fn the_memory_bound_through_one_agent_is_the_hosts() {
     assert!(!home.join(".funes/agents/clyde.memory").exists());
     assert!(!home.join(".funes/agents/dotty.memory").exists());
 
-    // Unbound through one agent, such a host stays local: the note an older funes left beside
-    // that agent goes with its setup, so nothing brings the memory back on the next bare add.
-    fs::remove_file(&bound).unwrap();
-    older("clyde", memory);
-    let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde", "local"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(!bound.exists() && !home.join(".funes/agents/clyde.memory").exists());
-    let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
-    assert!(!bound.exists(), "a bare add on a local host binds nothing");
-
     // Agents bound to different memories leave such a host nothing to take.
+    fs::remove_file(&bound).unwrap();
     older("clyde", memory);
     older("dotty", "acme/other");
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde"]);
