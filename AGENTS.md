@@ -73,9 +73,8 @@ out and the other two with Accelerate's, and `onnx` on Linux: so also run
 `cargo run --release --features onnx --example score_models` scores `blas` and `metal` against
 `onnx`, and `cargo run --release --example bench_models -- --backend <blas|metal>` times one of them.
 
-funes runs on Windows as on Unix ([docs/windows.md](docs/windows.md)), and CI proves only the OS a
-leg ran on. The user's home is `home::user()`, never `$HOME`, which Windows does not set. A path
-that leaves the process for the Hub or for a shell is spelled with `/`. What the two platforms
-answer differently sits in one `os` module beside what asks (`src/agents/registry.rs`), or in a
-function with a `cfg` twin, not in `cfg`s through the logic; a test of permission bits or of a file
-symlink is Unix's, and says so.
+funes runs on Windows as on Unix, and CI proves only the OS a leg ran on. The user's home is
+`home::user()`, never `$HOME`, which Windows does not set. A path that leaves the process for the
+Hub or for a shell is spelled with `/`. What the two platforms answer differently sits in one `os`
+module beside what asks (`src/agents/registry.rs`), or in a function with a `cfg` twin, not in
+`cfg`s through the logic; a test of permission bits or of a file symlink is Unix's, and says so.

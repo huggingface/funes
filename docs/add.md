@@ -109,7 +109,9 @@ checkout consulted on every run instead, point `$FUNES_INTEGRATIONS` at it
 funes runs the releases it publishes without asking. Anything else, it confirms at the terminal
 before running, once until its files change, and refuses off a terminal. It also refuses files
 another user could have changed, and will not put one publisher's integration where another's is
-installed: `funes remove <id>` first.
+installed: `funes remove <id>` first. On Windows, funes can't tell who else could change a file. So
+keep `%USERPROFILE%\.funes` a folder of your profile, not a junction to a folder other users can
+write to.
 
 Integrations maintained by their authors are listed in funes-integrations'
 [COMMUNITY.md](https://github.com/huggingface/funes-integrations/blob/main/COMMUNITY.md). A listing

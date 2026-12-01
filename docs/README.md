@@ -5,6 +5,7 @@ This directory contains the user guides and design notes for
 
 ## Getting started
 
+- [Installing funes](installation.md) — install, update or build funes on Linux, macOS or Windows.
 - [Adding and removing funes](add.md) — install or remove the tools and automation for Claude Code,
   Codex, pi, or Hermes.
 - [Building the memory](index.md) — index session transcripts, resume unfinished work, and compact
@@ -13,7 +14,6 @@ This directory contains the user guides and design notes for
 - [Browsing sessions](sessions.md) — list what a memory holds, digest a session, scan one for a
   literal.
 - [Asking](ask.md) — borrow a coding agent for one answer grounded in a memory.
-- [funes on Windows](windows.md) — installing there, where things live, and what differs.
 
 ## Sharing and configuration
 

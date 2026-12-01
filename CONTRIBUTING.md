@@ -46,8 +46,9 @@ You need:
   the secret-scan tests and `funes push`.
 - **`expect`** — the `funes add` tests run the binary at a pty to answer the prompts it only asks
   at a terminal. macOS ships it; `sudo apt-get install -y expect` elsewhere. Windows has neither,
-  and those tests are compiled out there: [docs/windows.md](docs/windows.md#building-from-source)
-  has what a Windows build needs instead.
+  and those tests are compiled out there:
+  [docs/installation.md](docs/installation.md#building-from-source) has what a Windows build needs
+  instead.
 
 ## Building and testing
 
