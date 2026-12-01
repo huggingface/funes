@@ -231,9 +231,8 @@ fn are(ids: &[String]) -> String {
     format!("{} {}", ids.join(", "), if ids.len() == 1 { "is" } else { "are" })
 }
 
-/// Validate an explicitly-named memory, and return whether it created the repo. It is refused when
-/// the Hub won't show it, or can't be reached while the host is bound to another memory. A missing
-/// one is offered to be created (default **no**, to catch typos).
+/// Validate an explicitly-named memory, and offer to create it if missing (default **no**, to
+/// catch typos). Returns whether it created the repo.
 async fn ensure_remote_exists(remote: &str) -> Result<bool> {
     let target = Memory::parse(remote);
     let Memory::Remote { uri } = &target else {

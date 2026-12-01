@@ -261,8 +261,7 @@ pub enum Reachability {
     Offline,
     /// The repo does not exist on the Hub. funes never creates it.
     Missing,
-    /// The Hub refused to show the repo (401/403): no token, a rejected one, or one without access.
-    /// Anonymous, the Hub answers so for a repo that does not exist too.
+    /// The Hub refused to show the repo (401/403).
     Unauthorized,
 }
 
