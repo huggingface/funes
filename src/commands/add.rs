@@ -24,11 +24,20 @@ pub async fn run(id: &str, memory: Option<&str>, from: Option<&str>) -> Result<(
     if !spool::is_id(id) {
         bail!("{id:?} is not an integration id (lowercase [a-z0-9_-])");
     }
+    // A memory named on a bound host is the bound one, or a typo that would move every agent.
+    let memory = match (memory, memory::binding()?) {
+        (Some(spec), Some(bound)) if memory::names(spec, &bound) => None,
+        (Some(spec), Some(bound)) => bail!(
+            "this host is bound to {bound} — `funes add {id}` adds {id} on it, and `funes bind {spec}` \
+             changes the memory of every agent"
+        ),
+        (memory, _) => memory,
+    };
     let root = registry::default_root()?;
     let refresh = !root.join(id).is_dir() || from.is_some() || registry::refreshes_on_every_run(&root, id);
     let prepared = prepare_agent(id, refresh, from).await?;
-    // Naming a memory binds the host to it, as `funes bind` does. Naming none, the agent takes
-    // the host's.
+    // On a local host, naming a memory binds the host to it, as `funes bind` does. Naming none, the
+    // agent takes the host's.
     let (resolved, binds) = match memory {
         Some(spec) => (bind::resolve_named(spec).await?, true),
         None => adopt_host_memory(&root, id).await?,

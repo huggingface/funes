@@ -48,8 +48,9 @@ builds your first index from them, and, with a memory bound, does the first push
 
 A host has one memory: the one every agent on it recalls from and, for the agents with
 publishing, publishes to. `funes bind` sets it, every installed agent following, and does the first
-push to a memory this host never pushed to, which the hooks refuse ([push.md](push.md)).
-`funes add <agent> <memory>` binds the same way before installing the agent. The memory is an
+push to a memory this host never pushed to, which the hooks refuse ([push.md](push.md)). On a local
+host, `funes add <agent> <memory>` binds the same way before installing the agent. On a bound host,
+it takes only the memory the host is bound to, so a typo moves no agent. The memory is an
 `<org>/<repo>` shorthand, a full `hf://…` URI, or `local`.
 
 ```bash
@@ -80,7 +81,6 @@ Re-running `funes add <agent>` does the same for one agent, and always re-runs i
 
 ```bash
 funes add codex                                                  # on the host's memory, at the catalog's newest release
-funes add codex <user|org>/funes-memory                          # binds the host first
 funes remove codex && funes add codex                            # from a clean slate, on the host's memory
 ```
 

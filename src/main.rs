@@ -241,7 +241,7 @@ enum Cmd {
     /// Add funes to a coding agent.
     ///
     /// Installs funes's read tools and automatic per-turn indexing, on the memory this host is
-    /// bound to. Naming a memory binds the host to it first, as `funes bind` does.
+    /// bound to. On a local host, naming a memory binds the host to it first, as `funes bind` does.
     Add {
         /// Agent to add: `claude`, `codex`, `pi`, `hermes`, or any other registered agent.
         #[arg(value_name = "AGENT")]
@@ -268,8 +268,9 @@ enum Cmd {
 // The `[MEMORY]` positional of `add`; the user-facing help comes from the field doc below.
 #[derive(Args)]
 struct AddMemory {
-    /// Memory to bind this host to first, as `funes bind` does — `<org>/<repo>`, an `hf://…` URI, or
-    /// `local`. Omitted, the agent takes the memory the host is bound to.
+    /// Memory to bind a local host to first, as `funes bind` does — `<org>/<repo>`, an `hf://…` URI,
+    /// or `local`. A bound host takes only the memory it is bound to. Omitted, the agent takes the
+    /// host's memory.
     #[arg(value_name = "MEMORY")]
     memory: Option<String>,
 }
