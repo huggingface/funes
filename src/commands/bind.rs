@@ -40,8 +40,13 @@ pub(crate) async fn resolve_named(spec: &str) -> Result<Option<Resolved>> {
 }
 
 /// `funes bind`: bind this host to `spec`, `local` to unbind, every installed agent following, then
-/// the first push when this host has a local memory and owes one.
+/// the first push when this host has a local memory and owes one. A host bound to `spec` already is
+/// left as it is.
 pub async fn run(spec: &str) -> Result<()> {
+    // `local` always runs: a host with no record may have agents an older funes bound elsewhere.
+    if memory::binding()?.is_some_and(|bound| memory::names(spec, &bound)) {
+        return Ok(());
+    }
     let resolved = resolve_named(spec).await?;
     bind_host(resolved.clone(), None).await?;
     let Some(Resolved { memory, created }) = resolved else {
@@ -61,7 +66,7 @@ pub async fn run(spec: &str) -> Result<()> {
 /// Bind this host to `resolved`, `None` for its local memory: check its embedding model against
 /// the local memory's (a host with none takes it), record it, and run every installed agent's
 /// setup on it, `except` the one an add is about to install. The record stands whatever the setups
-/// do: an agent that fails to follow is reported, and `bind` again brings it along. The first push
+/// do: an agent that fails to follow is reported, and an add of it brings it along. The first push
 /// is the caller's.
 pub(crate) async fn bind_host(resolved: Option<Resolved>, except: Option<&str>) -> Result<()> {
     let memory = resolved.as_ref().map(|r| r.memory.as_str());
@@ -113,9 +118,11 @@ pub(crate) async fn bind_host(resolved: Option<Resolved>, except: Option<&str>) 
         println!("{bound}: {} follow.", followed.join(", "));
     }
     if !failed.is_empty() {
+        let readd: Vec<String> = failed.iter().map(|id| format!("`funes add {id}`")).collect();
         bail!(
-            "{} did not follow — fix what it says above, then run `funes bind` again",
-            failed.join(", ")
+            "{} did not follow — fix what it says above, then run {}",
+            failed.join(", "),
+            readd.join(", ")
         );
     }
     Ok(())

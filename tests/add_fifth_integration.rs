@@ -1508,7 +1508,13 @@ fn bind_makes_every_installed_agent_follow() {
         fs::read_to_string(&log).unwrap()
     );
 
+    // Bound to it already, the host is left as it is.
     fs::remove_file(&log).unwrap();
+    let out = funes(&home, &funes_home, &log, &["bind", memory]);
+    support::assert_success(&out);
+    assert!(out.stdout.is_empty(), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(!log.exists(), "no setup ran");
+
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["bind", "local"]);
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{said}");
@@ -1536,6 +1542,9 @@ fn bind_local_forgets_the_older_notes_whatever_the_setups_do() {
 
     let out = funes(&home, &funes_home, &log, &["bind", "local"]);
     let err = stderr(&out);
-    assert!(!out.status.success() && err.contains("clyde did not follow"), "{err}");
+    assert!(
+        !out.status.success() && err.contains("clyde did not follow") && err.contains("run `funes add clyde`"),
+        "{err}"
+    );
     assert!(!note.exists());
 }
