@@ -16,6 +16,18 @@ fn hint_range(seq: i64) -> String {
     format!(" --from {} --to {}", (seq - HINT_WINDOW).max(0), seq + HINT_WINDOW)
 }
 
+/// Leading characters of a session id shown in a recall header.
+const SHORT_SESSION_CHARS: usize = 8;
+
+/// Up to [`SHORT_SESSION_CHARS`] Unicode scalar values of `session_id`, so a non-ASCII
+/// `.funes.jsonl` session id never slices mid-codepoint; identical to `&id[..8]` for ASCII ids.
+fn short_session_id(session_id: &str) -> &str {
+    match session_id.char_indices().nth(SHORT_SESSION_CHARS) {
+        Some((i, _)) => &session_id[..i],
+        None => session_id,
+    }
+}
+
 /// The agent `recall` format: provenance header with score, a `→ get` line naming the memory the
 /// hit was read from, the full chunk text, and the turns framing the hit's exchange under `↳` lines.
 /// The chunk is never clipped — the ranking scored
@@ -24,7 +36,7 @@ fn hint_range(seq: i64) -> String {
 pub fn recall_agent(note: &str, hits: &[(Hit, f64)]) -> String {
     let mut out = note.to_string();
     for (h, score) in hits {
-        let s8 = &h.session_id[..h.session_id.len().min(8)];
+        let s8 = short_session_id(&h.session_id);
         let _ = writeln!(
             out,
             "[{}] {} {}/{} {}  score={:.3}",
@@ -56,7 +68,7 @@ const ONELINE_CHARS: usize = 120;
 pub fn recall_oneline(note: &str, hits: &[(Hit, f64)]) -> String {
     let mut out = note.to_string();
     for (h, score) in hits {
-        let s8 = &h.session_id[..h.session_id.len().min(8)];
+        let s8 = short_session_id(&h.session_id);
         let _ = writeln!(
             out,
             "[{}] {} {}/{} {}  score={:.3}  → get {}{}{} · {}",
@@ -383,6 +395,45 @@ mod tests {
             bare.contains("  → get 0123456789abcdef --from 4 --to 10\n"),
             "got: {bare}"
         );
+    }
+
+    #[test]
+    fn recall_headers_handle_non_ascii_session_ids_without_panicking() {
+        for (session_id, short) in [
+            ("abcdef-é-rest", "abcdef-é"),
+            ("会议记录", "会议记录"),
+            ("会议记录-2026-09-18", "会议记录-202"),
+            ("a🦀🔥🚀-session", "a🦀🔥🚀-ses"),
+            ("short", "short"),
+        ] {
+            let mut h = hit("2026-06-19T01:29:59.000Z", "text", "note");
+            h.session_id = session_id.to_string();
+            let hits = [(h, 0.5)];
+
+            let full = recall_agent("", &hits);
+            assert!(
+                full.starts_with(&format!(
+                    "[2026-06-19T01:29:59.000Z] claude_code -home-u-funes/{short} text"
+                )),
+                "session_id={session_id:?}, got: {full}"
+            );
+            assert!(
+                full.contains(&format!("  → get {session_id} --from 4 --to 10 ")),
+                "session_id={session_id:?}, got: {full}"
+            );
+
+            let line = recall_oneline("", &hits);
+            assert!(
+                line.starts_with(&format!(
+                    "[2026-06-19T01:29:59.000Z] claude_code -home-u-funes/{short} text"
+                )),
+                "session_id={session_id:?}, got: {line}"
+            );
+            assert!(
+                line.contains(&format!("→ get {session_id} --from 4 --to 10 ")),
+                "session_id={session_id:?}, got: {line}"
+            );
+        }
     }
 
     #[test]
