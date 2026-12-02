@@ -65,13 +65,13 @@ For another agent, see the integrations their authors maintain in
 `funes add <id> --from …` installs one from where it is published. To write your own, start with
 [Writing an integration](CONTRIBUTING.md#writing-an-integration).
 
-funes identifies itself to the Hub. The User-Agent of its Hugging Face requests carries its version
-and an anonymous install id. That id is a random UUID, created on the first run in
+funes identifies itself to the Hub. The User-Agent of its Hugging Face requests carries its version,
+its OS and an anonymous install id. That id is a random UUID, created on the first run in
 `~/.funes/install-id`. It is not derived from anything (your hostname, user, hardware or Hugging
 Face account), and it goes nowhere but the Hub. It only lets the project count installs and active
-installs, including local-only ones. Set `DO_NOT_TRACK=1` or `FUNES_NO_TELEMETRY=1` to leave it
-out, or delete the file to start a new one. The installer's own downloads only say which script
-revision and platform they are for.
+installs, including local-only ones. Set `DO_NOT_TRACK=1` or `FUNES_NO_TELEMETRY=1` to leave the
+id and the OS out, or delete the file to start a new id. The installer's own downloads only say
+which script revision and platform they are for.
 
 ## Works across your agents (and models)
 
