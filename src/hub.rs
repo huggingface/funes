@@ -29,9 +29,10 @@ pub fn configure_user_agent_origin() {
         .then(crate::home::user)
         .flatten()
         .and_then(|home| install_id(&home.join(INSTALL_ID_FILE)));
-    let origin = user_agent_origin(current.as_deref(), install.as_deref());
-    let os = std::env::consts::OS;
-    std::env::set_var(USER_AGENT_ORIGIN_ENV, format!("{origin}; os/{os}"));
+    std::env::set_var(
+        USER_AGENT_ORIGIN_ENV,
+        user_agent_origin(current.as_deref(), install.as_deref()),
+    );
 }
 
 /// Name the Hugging Face home for hf-hub on Windows, unless the user named one. hf-hub resolves
@@ -64,6 +65,7 @@ fn default_hf_home(env: impl Fn(&str) -> Option<std::ffi::OsString>, home: Optio
 
 fn user_agent_origin(current: Option<&str>, install_id: Option<&str>) -> String {
     let install = install_id.map(|id| format!("install/{id}"));
+    let os = format!("os/{}", std::env::consts::OS);
     let mut origins = Vec::new();
     let mut added_funes = false;
 
@@ -89,6 +91,7 @@ fn user_agent_origin(current: Option<&str>, install_id: Option<&str>) -> String 
         origins.push(FUNES_USER_AGENT_ORIGIN);
         origins.extend(install.as_deref());
     }
+    origins.push(&os);
     origins.join("; ")
 }
 
@@ -353,6 +356,7 @@ pub(crate) fn sha256_file(path: &Path) -> Result<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::env::consts::OS;
 
     #[test]
     fn is_read_only_matches_the_type_not_the_message() {
@@ -380,10 +384,13 @@ mod tests {
 
     #[test]
     fn user_agent_origin_defaults_to_versioned_funes() {
-        assert_eq!(user_agent_origin(None, None), FUNES_USER_AGENT_ORIGIN);
+        assert_eq!(
+            user_agent_origin(None, None),
+            format!("{FUNES_USER_AGENT_ORIGIN}; os/{OS}")
+        );
         assert_eq!(
             user_agent_origin(None, Some("abc")),
-            format!("{FUNES_USER_AGENT_ORIGIN}; install/abc")
+            format!("{FUNES_USER_AGENT_ORIGIN}; install/abc; os/{OS}")
         );
     }
 
@@ -391,7 +398,7 @@ mod tests {
     fn user_agent_origin_keeps_caller_origins() {
         assert_eq!(
             user_agent_origin(Some("custom/2.0; deployment/private"), None),
-            format!("custom/2.0; deployment/private; {FUNES_USER_AGENT_ORIGIN}")
+            format!("custom/2.0; deployment/private; {FUNES_USER_AGENT_ORIGIN}; os/{OS}")
         );
     }
 
@@ -399,11 +406,11 @@ mod tests {
     fn user_agent_origin_versions_and_deduplicates_integration_token() {
         assert_eq!(
             user_agent_origin(Some("funes; agent/claude; agent_version/2.1.296"), Some("abc")),
-            format!("{FUNES_USER_AGENT_ORIGIN}; install/abc; agent/claude; agent_version/2.1.296")
+            format!("{FUNES_USER_AGENT_ORIGIN}; install/abc; agent/claude; agent_version/2.1.296; os/{OS}")
         );
         assert_eq!(
             user_agent_origin(Some("funes/1.6.0; agent/hermes; funes"), None),
-            format!("{FUNES_USER_AGENT_ORIGIN}; agent/hermes")
+            format!("{FUNES_USER_AGENT_ORIGIN}; agent/hermes; os/{OS}")
         );
     }
 
@@ -412,11 +419,11 @@ mod tests {
         let inherited = format!("{FUNES_USER_AGENT_ORIGIN}; install/parent; agent/hermes; os/old");
         assert_eq!(
             user_agent_origin(Some(&inherited), Some("child")),
-            format!("{FUNES_USER_AGENT_ORIGIN}; install/child; agent/hermes")
+            format!("{FUNES_USER_AGENT_ORIGIN}; install/child; agent/hermes; os/{OS}")
         );
         assert_eq!(
             user_agent_origin(Some(&inherited), None),
-            format!("{FUNES_USER_AGENT_ORIGIN}; agent/hermes")
+            format!("{FUNES_USER_AGENT_ORIGIN}; agent/hermes; os/{OS}")
         );
     }
 
