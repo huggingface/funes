@@ -67,11 +67,12 @@ jobs:
             export FUNES_HOME="$HOME/.funes"
             export HF_HOME="$HOME/.cache/huggingface"
 
-            set -- add "$ID" local
+            set -- add "$ID"
             [ "$SOURCE" = main ] && set -- "$@" --from "$BUNDLE"
 
             # A release is vouched for and asks nothing; a directory install asks for trust once.
-            # Both ask about the first index. A prompt we don't expect times out and fails the job.
+            # Both ask about the first index. With no Hugging Face token in the fresh home, neither
+            # offers a memory on the Hub. A prompt we don't expect times out and fails the job.
             echo "== $ID from $SOURCE =="
             expect -f /dev/stdin -- "$FUNES" "$@" <<'EXPECT'
           set timeout 120
@@ -119,7 +120,7 @@ jobs:
           EXPECT
 
           echo "== $ID from its release =="
-          expect -f "$HOME/answers.exp" -- "$FUNES" add "$ID" local
+          expect -f "$HOME/answers.exp" -- "$FUNES" add "$ID"
           RELEASE="$(jq -r .version "$REGISTRY/$ID.json")"
           rm "$REGISTRY/$ID.json"
           jq 'del(.version) | .repo = "huggingface/funes"' "$REGISTRY/$ID/manifest.json" > "$REGISTRY/manifest.tmp"
