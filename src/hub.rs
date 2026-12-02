@@ -29,10 +29,9 @@ pub fn configure_user_agent_origin() {
         .then(crate::home::user)
         .flatten()
         .and_then(|home| install_id(&home.join(INSTALL_ID_FILE)));
-    std::env::set_var(
-        USER_AGENT_ORIGIN_ENV,
-        user_agent_origin(current.as_deref(), install.as_deref()),
-    );
+    let origin = user_agent_origin(current.as_deref(), install.as_deref());
+    let os = std::env::consts::OS;
+    std::env::set_var(USER_AGENT_ORIGIN_ENV, format!("{origin}; os/{os}"));
 }
 
 /// Name the Hugging Face home for hf-hub on Windows, unless the user named one. hf-hub resolves
@@ -72,8 +71,8 @@ fn user_agent_origin(current: Option<&str>, install_id: Option<&str>) -> String 
         .unwrap_or_default()
         .split(';')
         .map(str::trim)
-        // An install/… token was inherited from the funes that spawned this process.
-        .filter(|s| !s.is_empty() && !s.starts_with("install/"))
+        // Replace OS and install tags inherited from a parent funes process.
+        .filter(|s| !s.is_empty() && !s.starts_with("os/") && !s.starts_with("install/"))
     {
         if origin == "funes" || origin.starts_with("funes/") {
             if !added_funes {
@@ -409,8 +408,8 @@ mod tests {
     }
 
     #[test]
-    fn user_agent_origin_replaces_an_inherited_install_token() {
-        let inherited = format!("{FUNES_USER_AGENT_ORIGIN}; install/parent; agent/hermes");
+    fn user_agent_origin_replaces_inherited_install_and_os_tags() {
+        let inherited = format!("{FUNES_USER_AGENT_ORIGIN}; install/parent; agent/hermes; os/old");
         assert_eq!(
             user_agent_origin(Some(&inherited), Some("child")),
             format!("{FUNES_USER_AGENT_ORIGIN}; install/child; agent/hermes")
