@@ -48,17 +48,24 @@ irm "https://huggingface.co/buckets/huggingface/funes/resolve/install.ps1?src=re
 [docs/installation.md](docs/installation.md) covers the installers' options, updating, the
 prebuilt binaries and building from source.
 
-Then add funes to your agent:
+Then add funes to your agent, with its id from this list:
+
+<a href="https://github.com/huggingface/funes-integrations#readme">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-dark.svg">
+    <img alt="The maintained integrations, with the id and newest release of each" src="https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-light.svg">
+  </picture>
+</a>
 
 ```bash
-funes add claude    # or codex, pi, hermes, agy (Antigravity)
+funes add <agent>
 ```
 
 That one command sets everything up. Your agent gets `recall`, `get` and the other read tools.
 funes indexes the agent's past sessions, then keeps the index current at every turn. With a memory
 bound, it also pushes to that memory at each session boundary. After that, you just work.
 `funes status` tells you whether recall reads your own memory yet. [docs/add.md](docs/add.md)
-covers each agent, memory binding and what `funes add` does.
+covers memory binding and what `funes add` does.
 
 For another agent, see the integrations their authors maintain in
 [funes-integrations/COMMUNITY.md](https://github.com/huggingface/funes-integrations/blob/main/COMMUNITY.md).

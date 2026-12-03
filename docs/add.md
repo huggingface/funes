@@ -8,13 +8,13 @@ itself.
 
 | I want to | Run |
 | --- | --- |
-| wire funes into an agent | `funes add claude` — or `codex`, `pi`, `hermes`, `agy` |
-| the same, with a memory that follows me across machines, or a team | `funes add claude <user\|org>/funes-memory` |
+| wire funes into an agent | `funes add <agent>` |
+| the same, with a memory that follows me across machines, or a team | `funes add <agent> <user\|org>/funes-memory` |
 | bind this host to another memory, or back to the local one | `funes bind <memory>`, `funes bind local` |
 | bring an integration to its newest release | `funes update` |
-| run my own checkout of an integration | `funes add claude --from ~/dev/funes-integrations/claude` |
+| run my own checkout of an integration | `funes add <agent> --from ~/dev/funes-integrations/<agent>` |
 | install an integration the catalog does not list | `funes add <id> --from <dir \| hf://…/<id>.tar.gz>` |
-| take funes out of an agent | `funes remove claude` |
+| take funes out of an agent | `funes remove <agent>` |
 | index transcripts from an archive | its converter, then `funes index <dir>` |
 | use funes from another MCP client | `funes mcp [memory]` |
 
@@ -22,13 +22,12 @@ What each command asks, and what it leaves in place, is below in that order.
 
 ## Wiring an agent
 
-| Agent | Read tools | Per-turn indexing | Session-boundary publish |
-| --- | --- | --- | --- |
-| `agy` (Antigravity) | ✅ | ✅ | ✅ (with a memory bound) |
-| `claude` | ✅ | ✅ | ✅ (with a memory bound) |
-| `codex` | ✅ | ✅ | ✅ (with a memory bound) |
-| `hermes` | ✅ | ✅ | ✅ (with a memory bound) |
-| `pi` | ✅ | ✅ | ✅ (with a memory bound) |
+<a href="https://github.com/huggingface/funes-integrations#readme">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-dark.svg">
+    <img alt="The maintained integrations, with the id and newest release of each" src="https://huggingface.co/buckets/huggingface/funes-integrations/resolve/badge-light.svg">
+  </picture>
+</a>
 
 These are maintained in [huggingface/funes-integrations](https://github.com/huggingface/funes-integrations)
 and released on their own; `funes add <id>` installs the newest release for this funes. What each
@@ -56,10 +55,10 @@ bound to, so a typo moves no agent. The memory is an `<org>/<repo>` shorthand or
 URI.
 
 ```bash
-funes add claude <user|org>/funes-memory   # binds this host, then installs claude on it
-funes add codex                            # installs codex on the same memory
-funes bind <user|org>/other-memory         # every installed agent follows
-funes bind local                           # back to the local memory, every agent following
+funes add <agent> <user|org>/funes-memory   # binds this host, then installs the agent on it
+funes add <other-agent>                     # installs another agent on the same memory
+funes bind <user|org>/other-memory          # every installed agent follows
+funes bind local                            # back to the local memory, every agent following
 ```
 
 - A memory the Hub won't show (no token, or one without access) is refused, and so is one the Hub
@@ -84,8 +83,8 @@ Re-running `funes add <agent>` does the same for one agent, and always re-runs i
 `funes remove` first gives a clean slate.
 
 ```bash
-funes add codex                                                  # on the host's memory, at the catalog's newest release
-funes remove codex && funes add codex                            # from a clean slate, on the host's memory
+funes add <agent>                                                # on the host's memory, at the catalog's newest release
+funes remove <agent> && funes add <agent>                        # from a clean slate, on the host's memory
 ```
 
 When an install no longer fits this funes, every read starts with a `note:` line naming the
@@ -99,7 +98,7 @@ instead of from the catalog. That is how you run your own checkout, and how you 
 integration the catalog does not list: the name is an integration id, not a fixed list.
 
 ```bash
-funes add claude --from ~/dev/funes-integrations/claude
+funes add <agent> --from ~/dev/funes-integrations/<agent>
 funes add <id> --from hf://buckets/<owner>/<bucket>/<path>/<id>.tar.gz
 ```
 
@@ -121,7 +120,7 @@ adds no alias: they install with `--from`, as their authors document.
 ## Taking funes out of an agent
 
 ```bash
-funes remove claude                       # or codex, pi, hermes, agy
+funes remove <agent>
 ```
 
 It unregisters funes's tools, removes its automation hooks and the integration's files, and
