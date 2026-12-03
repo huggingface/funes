@@ -265,11 +265,17 @@ pub struct Redaction {
 /// excision can't manufacture a new secret, and the fail-closed push gate re-scans every block before
 /// any upload regardless.
 pub fn excise(text: &str, findings: &[Finding]) -> Redaction {
-    let mut redacted = text.to_string();
     let mut removed_detectors = Vec::new();
     let mut fully_redacted = true;
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut spans: Vec<(usize, usize, &str)> = Vec::new();
     for f in findings {
+        // A non-PLAIN decoder (BASE64, …) means the secret sat inside an encoded region we won't
+        // reconstruct, so the block is unredactable even if a PLAIN finding carried the same value.
+        if f.decoder != PLAIN {
+            fully_redacted = false;
+            continue;
+        }
         // trufflehog normalizes a match's surrounding whitespace (a multiline key comes back with a
         // trailing newline the stored chunk lacks), so match on the trimmed value, not the raw.
         let needle = f.raw.trim();
@@ -277,33 +283,58 @@ pub fn excise(text: &str, findings: &[Finding]) -> Redaction {
             fully_redacted = false; // nothing to match on — can't excise it
             continue;
         }
-        if !seen.insert(needle.to_string()) {
+        if !seen.insert(needle) {
             continue;
         }
-        // Redact in place only when trufflehog found the secret directly in the text (the PLAIN
-        // decoder). Its bytes may be string-escaped — a compact-JSON `tool_use` input backslash-
-        // escapes a key's newlines and quotes — which `candidate_forms` covers; match against the
-        // *original* `text` so a value nested in an already-excised one still counts as removed. A
-        // non-PLAIN decoder (BASE64, …) means the secret sat inside an encoded region we won't
-        // reconstruct, so the block is unredactable and the caller must drop it.
-        let hit = if f.decoder == PLAIN {
-            candidate_forms(needle).into_iter().find(|c| text.contains(c.as_str()))
-        } else {
-            None
-        };
-        match hit {
-            Some(form) => {
-                redacted = redacted.replace(&form, &format!("[REDACTED:{}]", f.detector));
-                removed_detectors.push(f.detector.clone());
+        // Collect every byte span of the canonical and JSON-escaped forms against the original
+        // `text`: a block may hold both, and rewriting from merged spans handles nested or
+        // overlapping findings in any order without rewriting earlier redaction markers.
+        let before = spans.len();
+        for form in candidate_forms(needle) {
+            for (start, _) in text.match_indices(&form) {
+                spans.push((start, start + form.len(), f.detector.as_str()));
             }
-            None => fully_redacted = false,
+        }
+        if spans.len() > before {
+            removed_detectors.push(f.detector.clone());
+        } else {
+            fully_redacted = false;
         }
     }
+    let redacted = replace_spans(text, spans);
     Redaction {
         text: redacted,
         removed_detectors,
         fully_redacted,
     }
+}
+
+/// Replace every matched byte span in `text` with `[REDACTED:<detector>]`, merging overlapping
+/// spans so nested or overlapping findings cannot leave a prefix/suffix behind or rewrite an
+/// earlier marker. Adjacent spans stay separate.
+fn replace_spans(text: &str, mut spans: Vec<(usize, usize, &str)>) -> String {
+    if spans.is_empty() {
+        return text.to_string();
+    }
+    spans.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    let mut merged: Vec<(usize, usize, &str)> = Vec::with_capacity(spans.len());
+    for (start, end, detector) in spans {
+        match merged.last_mut() {
+            Some(last) if start < last.1 => last.1 = last.1.max(end),
+            _ => merged.push((start, end, detector)),
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (start, end, detector) in merged {
+        out.push_str(&text[cursor..start]);
+        out.push_str("[REDACTED:");
+        out.push_str(detector);
+        out.push(']');
+        cursor = end;
+    }
+    out.push_str(&text[cursor..]);
+    out
 }
 
 /// The byte forms a secret value can take in stored text: the canonical value trufflehog reports
@@ -480,6 +511,66 @@ mod tests {
         assert_eq!(r.text, stored, "a non-PLAIN finding is never redacted in place");
         assert!(r.removed_detectors.is_empty());
         assert!(!r.fully_redacted, "an encoded secret must mark the text for dropping");
+    }
+
+    #[test]
+    fn excise_removes_longer_and_overlapping_matches_in_any_order() {
+        let short_first = excise(
+            "x SECRET-TOKEN y",
+            &[finding("Short", "TOKEN"), finding("Long", "SECRET-TOKEN")],
+        );
+        assert_eq!(short_first.text, "x [REDACTED:Long] y");
+        assert!(short_first.fully_redacted);
+
+        let prefix_first = excise(
+            "x SECRET-TOKEN y",
+            &[finding("Short", "SECRET"), finding("Long", "SECRET-TOKEN")],
+        );
+        assert_eq!(prefix_first.text, "x [REDACTED:Long] y");
+        assert!(prefix_first.fully_redacted);
+
+        let overlap = excise(
+            "x AAAA-BBBB-CCCC y",
+            &[finding("A", "AAAA-BBBB"), finding("B", "BBBB-CCCC")],
+        );
+        assert_eq!(overlap.text, "x [REDACTED:A] y");
+        assert!(overlap.fully_redacted);
+
+        let adjacent = excise("FIRSTSECOND", &[finding("First", "FIRST"), finding("Second", "SECOND")]);
+        assert_eq!(adjacent.text, "[REDACTED:First][REDACTED:Second]");
+        assert!(adjacent.fully_redacted);
+    }
+
+    #[test]
+    fn excise_does_not_rewrite_earlier_redaction_markers() {
+        let r = excise("x AWS-KEY y", &[finding("AWS", "AWS-KEY"), finding("Other", "AWS")]);
+        assert_eq!(r.text, "x [REDACTED:AWS] y");
+        assert!(r.fully_redacted);
+    }
+
+    #[test]
+    fn excise_removes_both_canonical_and_json_escaped_copies_in_one_block() {
+        let stored = "raw:\nA\nB\njson: \"A\\nB\"";
+        let f = finding("PrivateKey", "A\nB");
+        let r = excise(stored, &[f]);
+        assert_eq!(r.text, "raw:\n[REDACTED:PrivateKey]\njson: \"[REDACTED:PrivateKey]\"");
+        assert_eq!(r.removed_detectors, vec!["PrivateKey".to_string()]);
+        assert!(r.fully_redacted);
+    }
+
+    #[test]
+    fn excise_marks_block_unredactable_when_plain_finding_precedes_non_plain_same_value() {
+        let stored = "plain SEKRET and blob U0VLUkVU";
+        let encoded = Finding {
+            detector: "Generic".into(),
+            raw: "SEKRET".into(),
+            decoder: "BASE64".into(),
+        };
+        let r = excise(stored, &[finding("Generic", "SEKRET"), encoded]);
+        assert!(
+            !r.fully_redacted,
+            "a PLAIN finding for the same value must not shadow a non-PLAIN finding"
+        );
     }
 
     #[test]
