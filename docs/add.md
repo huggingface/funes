@@ -29,7 +29,7 @@ What each command asks, and what it leaves in place, is below in that order.
 | `hermes` | ✅ | ✅ | ✅ (with a memory bound) |
 | `pi` | ✅ | ✅ | ✅ (with a memory bound) |
 
-These four are maintained in [huggingface/funes-integrations](https://github.com/huggingface/funes-integrations)
+These are maintained in [huggingface/funes-integrations](https://github.com/huggingface/funes-integrations)
 and released on their own; `funes add <id>` installs the newest release for this funes. What each
 one installs into its agent, and needs on the box, is in its README there. How they keep the memory
 current is in [the repository's README](https://github.com/huggingface/funes-integrations#how-the-bundles-automate).
@@ -180,7 +180,7 @@ read-only: indexing and publishing remain separate commands or automation instal
 
 ## The integration contract
 
-The four above are integrations like any other, and a fifth needs no change to funes and no
+The maintained integrations are like any other, and a new one needs no change to funes and no
 approval from anyone: a `manifest.json`, a `setup` (a `setup.ps1` on Windows), and whatever the
 integration needs beside them. Using funes needs no integration at all — the read verbs,
 `funes index` on a turns file or directory, and `funes push` work with nothing installed, and any
