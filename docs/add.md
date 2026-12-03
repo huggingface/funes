@@ -24,10 +24,10 @@ What each command asks, and what it leaves in place, is below in that order.
 
 | Agent | Read tools | Per-turn indexing | Session-boundary publish |
 | --- | --- | --- | --- |
-| `claude` | ✅ | ✅ (plugin hooks) | ✅ (with a memory bound) |
-| `codex` | ✅ | ✅ (plugin hooks, after a `/hooks` review) | ✅ (with a memory bound) |
-| `hermes` | ✅ | ✅ (plugin hooks) | ✅ (with a memory bound) |
-| `pi` | ✅ | ✅ (extension events) | ✅ (with a memory bound) |
+| `claude` | ✅ | ✅ | ✅ (with a memory bound) |
+| `codex` | ✅ | ✅ | ✅ (with a memory bound) |
+| `hermes` | ✅ | ✅ | ✅ (with a memory bound) |
+| `pi` | ✅ | ✅ | ✅ (with a memory bound) |
 
 These four are maintained in [huggingface/funes-integrations](https://github.com/huggingface/funes-integrations)
 and released on their own; `funes add <id>` installs the newest release for this funes. What each

@@ -33,25 +33,18 @@ the install id (`~/.funes/install-id`). Those paths must remain stable after an 
 
 ## Agent integration files
 
-`funes add` writes or registers these user-wide files; `funes remove <agent>` removes the matching
-registration and funes-owned files/entries:
-
-| Agent | Files or configuration |
-| --- | --- |
-| Claude Code | Hooks-only plugin under `~/.funes/agents/claude/`; registered through Claude's plugin commands. |
-| Codex | Plugin carrying the skill and the hooks under `~/.funes/agents/codex/`; registered through Codex's plugin commands. |
-| Hermes | Plugin carrying the automation hooks at `~/.hermes/plugins/funes/`; enabled through hermes' plugin commands. |
-| pi | Extension under `~/.funes/agents/pi/`, with its copy of the bound memory. |
+`funes add <agent>` installs the integration under `~/.funes/agents/<id>/`, and the integration's
+setup registers it with the agent. `funes remove <agent>` removes that registration and the
+integration's files.
 
 Beside each integration's directory, `~/.funes/agents/<id>.json` records what `funes add`
 installed there and where the files came from. A funes from before the host binding noted a memory
 beside each agent, as `<id>.memory`; the next `funes update` or bare `funes add` moves that into
 the binding.
 
-What each integration puts there, and which of its agent's events it hooks, is in the
+What each integration installs into its agent, and which of its agent's events it hooks, is in the
 integration's README — the maintained ones are in
-[funes-integrations](https://github.com/huggingface/funes-integrations#readme). Hook logs sit
-beside the installed scripts as `funes-sync.log`.
+[funes-integrations](https://github.com/huggingface/funes-integrations#readme).
 
 ## Authentication
 
