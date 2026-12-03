@@ -2,13 +2,25 @@
 
 Contributions are welcome — bug reports, fixes, documentation, and features. Bug reports and
 docs improvements can go straight to an issue or PR. For features in funes itself, please read
-the section below first.
+[Before you build a feature](#before-you-build-a-feature) first.
 
 **Adding an agent integration?** Start with [Writing an integration](#writing-an-integration).
 You build and publish it in your own repository, and can list it in
 [funes-integrations/COMMUNITY.md](https://github.com/huggingface/funes-integrations/blob/main/COMMUNITY.md).
 You can develop and release it without an issue or code PR here. Fixes to the integrations Hugging
 Face maintains go to [huggingface/funes-integrations](https://github.com/huggingface/funes-integrations).
+
+## Use case
+
+We only review pull requests from people who use funes and need the change. Start the description
+with a `## Use case` section that says:
+
+- how you use funes (which agents, a local memory or one on the Hub, alone or with a team),
+- what fails or what is missing for you,
+- a link to your memory, integration or project, if it is public.
+
+We close pull requests without this section. We may also close one whose use case does not show
+a real use of funes.
 
 ## Before you build a feature
 
@@ -216,7 +228,8 @@ instructions remain the way users install it.
 1. Branch from `main`; keep the PR focused on one concern.
 2. Add or update tests for any behavior you change.
 3. Run fmt, both clippy variants, and the test suite before pushing.
-4. In the description, say what changed and why, and link the issue it resolves.
+4. Start the description with a `## Use case` section (see [Use case](#use-case)), then say what
+   changed and why, and link the issue it resolves.
 
 Found a security issue? Please **don't** open a public issue — follow
 [SECURITY.md](SECURITY.md).
