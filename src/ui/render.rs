@@ -19,8 +19,7 @@ fn hint_range(seq: i64) -> String {
 /// Leading characters of a session id shown in a recall header.
 const SHORT_SESSION_CHARS: usize = 8;
 
-/// Up to [`SHORT_SESSION_CHARS`] Unicode scalar values of `session_id`, so a non-ASCII
-/// `.funes.jsonl` session id never slices mid-codepoint; identical to `&id[..8]` for ASCII ids.
+/// `session_id` cut to [`SHORT_SESSION_CHARS`] chars.
 fn short_session_id(session_id: &str) -> &str {
     match session_id.char_indices().nth(SHORT_SESSION_CHARS) {
         Some((i, _)) => &session_id[..i],
