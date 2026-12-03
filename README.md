@@ -51,7 +51,7 @@ prebuilt binaries and building from source.
 Then add funes to your agent:
 
 ```bash
-funes add claude    # or codex, pi, hermes
+funes add claude    # or codex, pi, hermes, agy (Antigravity)
 ```
 
 That one command sets everything up. Your agent gets `recall`, `get` and the other read tools.

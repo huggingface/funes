@@ -244,7 +244,7 @@ enum Cmd {
     /// Installs funes's read tools and automatic per-turn indexing, on the memory this host is
     /// bound to. Naming a memory binds the host to it first, as `funes bind` does.
     Add {
-        /// Agent to add: `claude`, `codex`, `pi`, `hermes`, or any other registered agent.
+        /// Agent to add: `claude`, `codex`, `pi`, `hermes`, `agy`, or any other registered agent.
         #[arg(value_name = "AGENT")]
         agent: String,
         #[command(flatten)]
@@ -260,7 +260,7 @@ enum Cmd {
     /// Unregisters funes's read tools and removes its automation and integration files. Your local
     /// memory, source transcripts, and remote memories are left untouched.
     Remove {
-        /// Agent to remove: `claude`, `codex`, `pi`, `hermes`, or any other registered agent.
+        /// Agent to remove: `claude`, `codex`, `pi`, `hermes`, `agy`, or any other registered agent.
         #[arg(value_name = "AGENT")]
         agent: String,
     },

@@ -8,7 +8,7 @@ itself.
 
 | I want to | Run |
 | --- | --- |
-| wire funes into an agent | `funes add claude` — or `codex`, `pi`, `hermes` |
+| wire funes into an agent | `funes add claude` — or `codex`, `pi`, `hermes`, `agy` |
 | the same, with a memory that follows me across machines, or a team | `funes add claude <user\|org>/funes-memory` |
 | bind this host to another memory, or back to the local one | `funes bind <memory>`, `funes bind local` |
 | bring an integration to its newest release | `funes update` |
@@ -24,6 +24,7 @@ What each command asks, and what it leaves in place, is below in that order.
 
 | Agent | Read tools | Per-turn indexing | Session-boundary publish |
 | --- | --- | --- | --- |
+| `agy` (Antigravity) | ✅ | ✅ | ✅ (with a memory bound) |
 | `claude` | ✅ | ✅ | ✅ (with a memory bound) |
 | `codex` | ✅ | ✅ | ✅ (with a memory bound) |
 | `hermes` | ✅ | ✅ | ✅ (with a memory bound) |
@@ -120,7 +121,7 @@ adds no alias: they install with `--from`, as their authors document.
 ## Taking funes out of an agent
 
 ```bash
-funes remove claude                       # or codex, pi, hermes
+funes remove claude                       # or codex, pi, hermes, agy
 ```
 
 It unregisters funes's tools, removes its automation hooks and the integration's files, and
