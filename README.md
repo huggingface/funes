@@ -4,8 +4,8 @@
 
 # funes
 
-**Durable memory for your AI coding agents.** `funes` indexes your past sessions across Claude
-Code, Codex, pi, and Hermes and lets any agent recall the past decisions, rationale, and findings.
+**Durable memory for your AI coding agents.** `funes` indexes your past sessions across all of them
+and lets any agent recall the past decisions, rationale, and findings.
 Your memory is a dataset you can publish to the Hugging Face Hub — then any machine, teammate, or
 agent can recall from it.
 
@@ -16,7 +16,7 @@ agent can recall from it.
 ## Features at a glance
 
 - **Your agent recalls your past work.** The model spontaneously uses `funes` to recall prior decisions, rationale, and findings mid-task.
-- **One memory across your agents.** Index Claude Code, Codex, pi, and Hermes into a single memory;
+- **One memory across your agents.** Each agent you add indexes into a single memory;
   recall spans all of them, and every hit shows which agent it came from.
 - **Your memory is a Hugging Face dataset.** Publish it to the Hugging Face Hub; a teammate,
   another of your machines — or anyone, if you make it public — recalls from it with one flag.
@@ -75,7 +75,7 @@ which script revision and platform they are for.
 
 ## Works across your agents (and models)
 
-Your memory isn't tied to one tool. Because Claude Code, Codex, pi, and Hermes all index into a single
+Your memory isn't tied to one tool. Because every agent you add indexes into a single
 memory, you can **switch agents without losing anything** — start a task in Claude Code, pick it up
 in Codex next week, and each one recalls the *entire* history, not just its own sessions (every hit
 shows which agent it came from). Another agent can join by writing its sessions as

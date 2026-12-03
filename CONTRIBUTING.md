@@ -111,7 +111,7 @@ repo-wide, so two test runs sharing a repo would refuse each other's commits.
 ## Writing an integration
 
 Keep your integration's source, tests, releases, installation instructions, and support in a
-repository you maintain. The four in
+repository you maintain. The integrations in
 [huggingface/funes-integrations](https://github.com/huggingface/funes-integrations) are worked
 examples maintained by Hugging Face; community integrations are published by their authors.
 
@@ -170,7 +170,7 @@ directory whole.
 Each integration converts a session into `~/.funes/spool/<id>/<session id>.funes.jsonl` — at
 install for the history, then on every turn for the session in progress and any other changed since
 the last turn — and funes indexes what it finds there. The id names the spool; the `harness` each
-turn carries is the integration's own to choose (the maintained four use their id, by convention),
+turn carries is the integration's own to choose (the maintained ones use their id, by convention),
 and `recall --harness` filters on what the turns carry, whatever is installed. The directory is
 funes's: a bundle only ever writes into it, funes deletes each file after storing its content, and
 a file funes cannot read stays, so converter failures remain visible.
@@ -184,7 +184,7 @@ The hook then runs `funes index --harness <id>`, one budgeted step over the spoo
 (`EX_TEMPFAIL`) when another funes holds the memory: the next turn's run catches up, so that exit
 is no failure.
 
-The maintained four register `$FUNES_BIN mcp [MEMORY]` as the agent's MCP server, convert the
+The maintained ones register `$FUNES_BIN mcp [MEMORY]` as the agent's MCP server, convert the
 agent's history into the spool at install, and install automation that converts each finished
 session and runs `funes index --harness <id>`, plus a session-boundary `funes push` when a memory
 is bound. None of that is required of an integration — one may register the read tools alone — and

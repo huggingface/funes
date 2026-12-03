@@ -6,8 +6,7 @@ This directory contains the user guides and design notes for
 ## Getting started
 
 - [Installing funes](installation.md) — install, update or build funes on Linux, macOS or Windows.
-- [Adding and removing funes](add.md) — install or remove the tools and automation for Claude Code,
-  Codex, pi, or Hermes.
+- [Adding and removing funes](add.md) — install or remove the tools and automation for an agent.
 - [Building the memory](index.md) — index session transcripts, resume unfinished work, and compact
   a memory.
 - [Recalling](recall.md) — retrieve passages and drill into their surrounding turns.

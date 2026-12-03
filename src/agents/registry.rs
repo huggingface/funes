@@ -142,7 +142,7 @@ mod os {
     }
 }
 
-/// The most an integration's archive may weigh: the four maintained ones are a few hundred
+/// The most an integration's archive may weigh: the maintained ones are a few hundred
 /// kilobytes, and an archive is unpacked before anything about it is checked but its listing.
 const MAX_ARCHIVE_BYTES: u64 = 16 << 20;
 
