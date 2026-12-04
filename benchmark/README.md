@@ -1,13 +1,17 @@
 # Benchmarks
 
-Five runnable examples, each `cargo run --release --example <name>`:
+Four runnable examples, each `cargo run --release --example <name>`:
 
 - **`bench_recall`** — `recall()` latency, local vs remote, cold vs warm.
 - **`bench_index`** — the part of `funes index` that writes rows, without the embedding.
 - **`bench_models`** — embedding and reranking time on one inference backend.
 - **`score_models`** — how closely the inference backends reproduce ONNX Runtime's embeddings and
   reranker scores.
-- **`score_recall`** — `funes recall` scored against a labeled set of questions.
+
+`funes recall` is scored outside this repository, on the questions of
+[`huggingface/recall-eval`](https://huggingface.co/datasets/huggingface/recall-eval).
+[`dacorvo/funes-recall-eval`](https://huggingface.co/datasets/dacorvo/funes-recall-eval) holds the
+driver that asks them, and funes's scores.
 
 ## `bench_recall` — recall latency
 
@@ -153,27 +157,3 @@ cargo run --release --features onnx --example score_models -- --model intfloat/m
 - `cos↔onnx` is the lowest cosine similarity between a document's embedding on the backend and on
   ONNX.
 - `Δ↔onnx` is the largest absolute difference between their reranker scores.
-
-## `score_recall` — recall against labeled questions
-
-`score_recall.rs` asks each question of a labeled set with `funes recall`'s defaults and prints the
-receipt: the funes version, the memory's revision and the file's hash, then hit@1, hit@5, found@8,
-the mean reciprocal rank and how many answers are a hit's own turn, overall and by kind, with the
-median reply size and latency, then each question's rank and the turns its reply showed.
-`--candidates` asks from a deeper pool. `--candidates 8` scores the fused order alone, since a pool
-of the hits is not reranked.
-A question is one JSON line with an `id`, the `question`, `gold` (the turns that answer it, each a
-`session_id` and the `turn` within it: the answer and each restatement of it) and an optional `kind`.
-Its rank is the position of its first hit that shows an answering turn, as the hit itself or as a turn
-of the exchange frame attached to it. The labeled sets and their receipts live in the
-[`dacorvo/funes-recall-benchmark`](https://huggingface.co/datasets/dacorvo/funes-recall-benchmark)
-dataset:
-
-```sh
-cargo run --release --example score_recall -- funes-memory/questions.jsonl --memory huggingface/funes-memory
-```
-
-The hits come from the call `funes recall` makes, not from its printed text: a hit's text can quote
-an earlier recall, `→ get` lines included, and nothing in the text tells a quoted hit from a real one.
-A run stops on a degraded read (the Hub unreachable, recall answering from the local memory), since
-those hits were drawn from another memory.

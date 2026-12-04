@@ -159,8 +159,9 @@ note that the *retrieval* machinery (hybrid vector + lexical search, fused, opti
 common to mature memory systems; funes does not differentiate on search. The difference is
 entirely *upstream*: deterministic no-LLM ingest, immutable passages, and provenance.
 
-We evaluate every change to the search on the labeled questions of
-[`dacorvo/funes-recall-benchmark`](https://huggingface.co/datasets/dacorvo/funes-recall-benchmark),
+We evaluate every change to the search with
+[`dacorvo/funes-recall-eval`](https://huggingface.co/datasets/dacorvo/funes-recall-eval), on the
+labeled questions of [`huggingface/recall-eval`](https://huggingface.co/datasets/huggingface/recall-eval),
 and keep only those that improve recall:
 
 - A cross-encoder reranks any pool larger than the hits.
