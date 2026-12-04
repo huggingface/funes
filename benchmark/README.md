@@ -1,6 +1,6 @@
 # Benchmarks
 
-Six runnable examples, each `cargo run --release --example <name>`:
+Five runnable examples, each `cargo run --release --example <name>`:
 
 - **`bench_recall`** — `recall()` latency, local vs remote, cold vs warm.
 - **`bench_index`** — the part of `funes index` that writes rows, without the embedding.
@@ -8,8 +8,6 @@ Six runnable examples, each `cargo run --release --example <name>`:
 - **`score_models`** — how closely the inference backends reproduce ONNX Runtime's embeddings and
   reranker scores.
 - **`score_recall`** — `funes recall` scored against a labeled set of questions.
-- **`sweep_rerank`** — how much reranking helps at each pool size, on a `dacorvo/funes-recall-benchmark`
-  set.
 
 ## `bench_recall` — recall latency
 
@@ -179,26 +177,3 @@ The hits come from the call `funes recall` makes, not from its printed text: a h
 an earlier recall, `→ get` lines included, and nothing in the text tells a quoted hit from a real one.
 A run stops on a degraded read (the Hub unreachable, recall answering from the local memory), since
 those hits were drawn from another memory.
-
-## `sweep_rerank` — how much reranking helps, per pool size
-
-`sweep_rerank.rs` measures how much a rerank helps for different pool sizes, on a set of the
-[`dacorvo/funes-recall-benchmark`](https://huggingface.co/datasets/dacorvo/funes-recall-benchmark)
-dataset's questions: for every question it dumps the fused order of each pool and the reranker's
-score of each candidate, and the dataset's scorers compare the fused order with the reranked order
-at any cut.
-
-```sh
-cargo run --release --example sweep_rerank -- questions.jsonl --memory mem/funes-memory --out sweep.jsonl
-```
-
-For each question and each `--pools` size N (10, 12, 16, 20, 24, 30, 32, 50 and 100 by default) it
-asks `ranked_hits` for N hits from N candidates, the fused order of the pool recall would cut, before
-the exchange frame a recall adds, and
-scores every candidate with funes's own reranker. One JSON line per question and pool: the
-candidates in fused order, each with its fused score and its reranker score, and the retrieval and
-rerank times. By default a question's union of pools is scored in one reranker call and a chunk's
-score looked up by its id (on the GPU, a pair scored the same in every batch that held it, on the
-120 pairs checked). `--per-pool` scores each pool as its own call, as recall does, twice, timing
-the second so no GPU graph is built inside the timing, and `--cpu` also times the CPU reranker. The output is appended to, and a (question, pool) already
-in it is skipped, so an interrupted run resumes. The scorers and the receipts live in the dataset.
