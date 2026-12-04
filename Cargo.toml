@@ -109,11 +109,6 @@ name = "score_models"
 path = "benchmark/score_models.rs"
 required-features = ["onnx"]
 
-# A default `funes recall` scored against a labeled set of questions.
-[[example]]
-name = "score_recall"
-path = "benchmark/score_recall.rs"
-
 # One-off backfill of the `repo` column (local: add_columns; remote: add_columns via a guarded
 # commit). Delete both, and `memory::remote::add_column`, once every store carries `repo`.
 [[example]]
