@@ -247,11 +247,6 @@ pub fn has_column(ds: &Dataset, column: &str) -> bool {
     Schema::from(ds.schema()).column_with_name(column).is_some()
 }
 
-/// The memory's schema, metadata included, as a value to hand back to a write.
-pub fn schema_of(ds: &Dataset) -> Arc<Schema> {
-    Arc::new(Schema::from(ds.schema()))
-}
-
 /// The most rows any index leaves unindexed, or 0 when the manifest can't be read.
 pub async fn max_unindexed_rows(ds: &Dataset) -> u64 {
     let Ok(indices) = ds.load_indices().await else {
@@ -541,7 +536,7 @@ pub async fn overwrite(uri: &str, batches: Vec<RecordBatch>, model: EmbeddingMod
 }
 
 /// `batches` carrying `schema`, metadata included: a scan's batches drop it.
-pub fn restamped(schema: &Arc<Schema>, batches: Vec<RecordBatch>) -> Result<Vec<RecordBatch>> {
+pub(crate) fn restamped(schema: &Arc<Schema>, batches: Vec<RecordBatch>) -> Result<Vec<RecordBatch>> {
     batches
         .into_iter()
         .map(|b| RecordBatch::try_new(schema.clone(), b.columns().to_vec()).context("re-stamping rows"))
@@ -593,7 +588,7 @@ pub fn embedding_model(ds: &Dataset) -> Result<EmbeddingModel> {
 }
 
 /// The model a memory's `schema` records, as [`embedding_model`] reads it.
-pub(crate) fn stamped_model(schema: &Schema) -> Result<EmbeddingModel> {
+fn stamped_model(schema: &Schema) -> Result<EmbeddingModel> {
     match schema.metadata().get("embedding_model") {
         None => Ok(UNSTAMPED),
         Some(id) => EmbeddingModel::from_id(id)

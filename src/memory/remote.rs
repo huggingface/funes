@@ -43,7 +43,6 @@ use std::time::Duration;
 
 use anyhow::{ensure, Context, Result};
 use arrow_array::{RecordBatch, RecordBatchIterator};
-use arrow_schema::{Schema, SchemaRef};
 use async_trait::async_trait;
 use bytes::Bytes;
 use hf_hub::progress::{Progress, ProgressEvent, ProgressHandler, UploadEvent};
@@ -61,6 +60,7 @@ use super::capture_store::{CaptureStore, Captured};
 use super::dataset::{self, IndexBuildEvent};
 use super::fetch_store::{FetchStore, FileFetcher};
 use crate::hub;
+use crate::inference::EmbeddingModel;
 
 /// A staged file's path as the Hub names it: `/` between its components, whatever separates them
 /// on the disk it was staged on.
@@ -116,13 +116,15 @@ pub(crate) async fn append(
     rev: &str,
     message: String,
     batches: Vec<RecordBatch>,
-    schema: SchemaRef,
+    model: EmbeddingModel,
     extra_files: &BTreeMap<String, Bytes>,
 ) -> Result<Appended> {
     let parent = head_oid(repo, rev).await?;
     let (mut ds, wrapper) = open_capturing(dataset_uri, storage_options).await?;
-    same_model(&ds, &schema)?;
+    same_model(&ds, model)?;
 
+    let schema = dataset::schema(model);
+    let batches = dataset::restamped(&schema, batches)?;
     // Counts that miss rows stay as they are: recounting them would read the whole remote.
     let rows = dataset::count_rows(&ds, None).await? as u64;
     let mut languages = dataset::languages(&ds).filter(|languages| languages.rows == rows);
@@ -158,15 +160,14 @@ pub(crate) async fn append(
     }
 }
 
-/// Refuse rows embedded with another model than `ds`'s: Lance appends them whatever model their
-/// schema records.
-fn same_model(ds: &Dataset, rows: &Schema) -> Result<()> {
-    let (there, here) = (dataset::embedding_model(ds)?, dataset::stamped_model(rows)?);
+/// Refuse `model` when it differs from `ds`'s embedding model.
+fn same_model(ds: &Dataset, model: EmbeddingModel) -> Result<()> {
+    let there = dataset::embedding_model(ds)?;
     ensure!(
-        here == there,
+        model == there,
         "the remote memory is embedded with {}, and the rows to append with {}: a memory takes one embedding model",
         there.id(),
-        here.id()
+        model.id()
     );
     Ok(())
 }
@@ -179,7 +180,7 @@ pub(crate) async fn first_publish(
     repo: &HFRepository<RepoTypeDataset>,
     prefix: &str,
     batches: Vec<RecordBatch>,
-    schema: SchemaRef,
+    model: EmbeddingModel,
     rev: &str,
     message: String,
     extra_files: &BTreeMap<String, Bytes>,
@@ -194,6 +195,8 @@ pub(crate) async fn first_publish(
     };
     std::fs::create_dir_all(&db_dir)?;
     let table_uri = dataset::table_uri(&db_dir);
+    let schema = dataset::schema(model);
+    let batches = dataset::restamped(&schema, batches)?;
     let mut languages = dataset::Languages::default();
     for batch in &batches {
         languages.add(batch);
@@ -1207,8 +1210,8 @@ mod tests {
         let ds = Dataset::write(rows, "shared-memory://model/chunks.lance", None)
             .await
             .unwrap();
-        assert!(same_model(&ds, &dataset::schema(e5)).is_ok());
-        let err = same_model(&ds, &dataset::schema(bge)).unwrap_err().to_string();
+        assert!(same_model(&ds, e5).is_ok());
+        let err = same_model(&ds, bge).unwrap_err().to_string();
         assert!(err.contains(e5.id()) && err.contains(bge.id()), "{err}");
     }
 
