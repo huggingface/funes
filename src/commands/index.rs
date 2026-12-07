@@ -1334,6 +1334,7 @@ mod tests {
                     split_idx: 0,
                     harness: "test".into(),
                     repo: String::new(),
+                    tool_use_id: None,
                 })
             })
             .collect();

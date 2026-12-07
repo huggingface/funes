@@ -64,6 +64,7 @@ pub struct Chunk {
     pub harness: String,
     /// The session's source repo(s) as `owner/name`, space-joined; empty when unresolvable.
     pub repo: String,
+    pub tool_use_id: Option<String>,
 }
 
 /// A missing tool name renders as the literal "None".
@@ -303,6 +304,7 @@ pub fn chunks_from_turns(turns: &[Turn], include_thinking: bool) -> Vec<Chunk> {
                     split_idx: si as i64,
                     harness: turn.harness.clone(),
                     repo: String::new(),
+                    tool_use_id: block.tool_use_id.clone(),
                 });
             }
         }
@@ -492,6 +494,21 @@ mod tests {
             assert_eq!(a.id, b.id);
             assert_eq!(a.split_idx, b.split_idx);
             assert_eq!(a.text, b.text);
+        }
+    }
+
+    #[test]
+    fn chunking_and_resplit_preserve_block_metadata() {
+        let long: String = (0..600).map(|i| format!("word{i} ")).collect();
+        let mut blk = block("tool_result", &long, Some("bash"));
+        blk.tool_use_id = Some("call_9".into());
+        let t = turn(vec![blk]);
+        let fresh = chunks_from_turns(std::slice::from_ref(&t), true);
+        let rendered = render("tool_result", &long, &Some("bash".into()));
+        let re = resplit(&fresh[0], &rendered, Some("bash".into()));
+        assert!(re.len() > 1);
+        for c in fresh.iter().chain(&re) {
+            assert_eq!(c.tool_use_id.as_deref(), Some("call_9"));
         }
     }
 
