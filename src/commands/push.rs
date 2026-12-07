@@ -402,19 +402,15 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
         return Ok(format!("{}: up to date ({} chunks)\n{note}", target.label(), remote_ids.len()).into());
     }
 
-    // 4. Rows, then redact the secrets they hold. Re-stamp each batch with the local
-    // dataset's schema so its metadata (the embedding-model id) rides along — scan-result batches
-    // drop it, and on first publish that schema is what the new dataset persists.
-    let schema = dataset::schema_of(&local);
+    // 4. Rows, then redact the secrets they hold.
     let model = dataset::embedding_model(&local)?;
     // Only a first publish with nothing named ships the whole memory; anything else, `to_push`
     // is the answer — including a first publish of a selection.
-    let rows = if first_publish && sessions.is_empty() {
+    let batches = if first_publish && sessions.is_empty() {
         all_rows(&local).await?
     } else {
         rows_with_ids(&local, &to_push).await?
     };
-    let batches = dataset::restamped(&schema, rows)?;
 
     // Redact the secrets the rows hold, and hold back the blocks that can't be redacted in place
     // rather than block the whole push: `funes scrub` redacts or drops them in the local memory,
@@ -427,7 +423,6 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
         let mut embedder = inference::embedder(model)?;
         embed_batched(embedder.as_mut(), texts, |_| {})
     })?;
-    let batches = dataset::restamped(&schema, batches)?;
     let Gated { held, redacted, .. } = gated;
     let n_chunks: usize = batches.iter().map(|b| b.num_rows()).sum();
     if n_chunks == 0 && held.rows > 0 {
@@ -478,7 +473,7 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
             &w.repo,
             &w.prefix,
             batches,
-            schema.clone(),
+            model,
             &w.rev,
             message,
             &extra,
@@ -514,7 +509,7 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
             &w.rev,
             message.clone(),
             batches.clone(),
-            schema.clone(),
+            model,
             &extra,
         )
         .await?;
