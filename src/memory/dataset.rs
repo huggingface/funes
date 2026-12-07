@@ -347,6 +347,21 @@ impl Ints<'_> {
     }
 }
 
+/// A boolean column of a scanned batch, read by row.
+pub struct Bools<'a>(Option<&'a BooleanArray>);
+
+/// The boolean column `name` of `batch`.
+pub fn bools<'a>(batch: &'a RecordBatch, name: &str) -> Bools<'a> {
+    Bools(batch.column_by_name(name).and_then(|c| c.as_any().downcast_ref()))
+}
+
+impl Bools<'_> {
+    /// The value at `i`, or `None` when null or absent.
+    pub fn opt(&self, i: usize) -> Option<bool> {
+        self.0.filter(|c| !c.is_null(i)).map(|c| c.value(i))
+    }
+}
+
 /// The vector column of a scanned batch, read by row.
 pub struct Vectors<'a>(Option<&'a FixedSizeListArray>);
 
@@ -461,6 +476,7 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
             harness,
             repo,
             tool_use_id,
+            model,
         ) = (
             s("id"),
             s("text"),
@@ -476,8 +492,10 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
             s("harness"),
             s("repo"),
             s("tool_use_id"),
+            s("model"),
         );
         let (seq, block_idx, split_idx) = (n("seq"), n("block_idx"), n("split_idx"));
+        let is_error = bools(b, "is_error");
         for i in 0..b.num_rows() {
             out.push(Chunk {
                 id: id.get(i).to_string(),
@@ -497,6 +515,8 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
                 harness: harness.get(i).to_string(),
                 repo: repo.get(i).to_string(),
                 tool_use_id: tool_use_id.opt(i).map(str::to_string),
+                model: model.opt(i).map(str::to_string),
+                is_error: is_error.opt(i),
             });
         }
     }
@@ -968,6 +988,8 @@ pub(crate) fn schema(model: EmbeddingModel) -> Arc<Schema> {
             utf8("harness"),
             utf8("repo"),
             utf8("tool_use_id"),
+            utf8("model"),
+            Field::new("is_error", DataType::Boolean, true),
         ],
         HashMap::from([("embedding_model".to_string(), model.id().to_string())]),
     ))
@@ -981,6 +1003,7 @@ pub(crate) fn build_batch(
 ) -> Result<RecordBatch> {
     let s = |f: &dyn Fn(&chunk::Chunk) -> Option<String>| -> StringArray { chunks.iter().map(f).collect() };
     let i = |f: &dyn Fn(&chunk::Chunk) -> i64| -> Int64Array { chunks.iter().map(|c| Some(f(c))).collect() };
+    let b = |f: &dyn Fn(&chunk::Chunk) -> Option<bool>| -> BooleanArray { chunks.iter().map(f).collect() };
     let vector = match vectors {
         Some(vectors) => vector_array(vectors),
         None => FixedSizeListArray::from_iter_primitive::<Float32Type, _, _>(
@@ -1009,6 +1032,8 @@ pub(crate) fn build_batch(
             Arc::new(s(&|c| Some(c.harness.clone()))),
             Arc::new(s(&|c| Some(c.repo.clone()))),
             Arc::new(s(&|c| c.tool_use_id.clone())),
+            Arc::new(s(&|c| c.model.clone())),
+            Arc::new(b(&|c| c.is_error)),
         ],
     )?)
 }
@@ -1086,11 +1111,13 @@ mod tests {
                 seq: i as i64,
                 ts: "2026-01-01T00:00:00Z".into(),
                 role: "assistant".into(),
+                model: None,
                 blocks: vec![Block {
                     block_type: "text".into(),
                     text: format!("turn {i} about parsing transcripts and lance indexing"),
                     tool_name: None,
                     tool_use_id: None,
+                    is_error: None,
                 }],
                 source_path: "/x.jsonl".into(),
                 harness: "claude_code".into(),
@@ -1527,6 +1554,7 @@ mod tests {
             text: text.into(),
             tool_name: None,
             tool_use_id: None,
+            is_error: None,
         };
         let english = "We decided to roll back the deploy first, then look into the configuration drift. ";
         let mut mixed = turns(0, 3);
@@ -1810,6 +1838,8 @@ mod tests {
                 "harness",
                 "repo",
                 "tool_use_id",
+                "model",
+                "is_error",
             ]
         );
     }
@@ -1820,24 +1850,35 @@ mod tests {
         let uri = table_uri(dir.path());
         let mut ds = create(&uri, embedded(&turns(0, 2))).await.unwrap();
         build_indexes(&mut ds, |_| {}).await.unwrap();
-        ds.drop_columns(&["tool_use_id"]).await.unwrap();
+        ds.drop_columns(&["tool_use_id", "model", "is_error"]).await.unwrap();
         assert!(!has_column(&ds, "tool_use_id"));
 
         let old_batches = scan_rows(&ds, &[], None, None).await.unwrap();
         let old_chunks = chunks(&old_batches);
         assert_eq!(old_chunks.len(), 2);
         assert_eq!(old_chunks[0].tool_use_id, None);
+        assert_eq!(old_chunks[0].model, None);
+        assert_eq!(old_chunks[0].is_error, None);
         let padded = restamped(&schema(model::ENGLISH), old_batches).unwrap();
         assert_eq!(padded[0].num_columns(), schema(model::ENGLISH).fields().len());
 
-        let mut next = turns(2, 1);
-        next[0].blocks[0].tool_use_id = Some("call_42".into());
-        append(&mut ds, embedded(&next)).await.unwrap();
+        let mut v2 = turns(2, 1);
+        v2[0].model = Some("Qwen/Qwen3.8-27B".into());
+        v2[0].blocks = vec![Block {
+            block_type: "tool_result".into(),
+            text: "Exit code 1".into(),
+            tool_name: Some("bash".into()),
+            tool_use_id: Some("call_42".into()),
+            is_error: Some(true),
+        }];
+        append(&mut ds, embedded(&v2)).await.unwrap();
 
         let all = chunks(&scan_rows(&ds, &[], None, None).await.unwrap());
         assert_eq!(all.len(), 3);
-        assert_eq!(all[0].tool_use_id, None);
+        assert_eq!(all[0].model, None);
         assert_eq!(all[2].tool_use_id.as_deref(), Some("call_42"));
+        assert_eq!(all[2].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
+        assert_eq!(all[2].is_error, Some(true));
         assert!(sub_index_counts(&ds).await.unwrap().contains_key(FTS_INDEX));
     }
 
@@ -1845,17 +1886,17 @@ mod tests {
     async fn append_and_compact_accept_batches_missing_trailing_nullable_columns() {
         let dir = tempfile::tempdir().unwrap();
         let uri = table_uri(dir.path());
-        let mut first = chunk::chunks_from_turns(&turns(0, 2), true);
-        first[0].repo = "acme/demo".into();
-        let first_batch = build_batch(model::ENGLISH, &first, Some(&vectors(2))).unwrap();
-        let mut ds = create(&uri, first_batch).await.unwrap();
+        let mut first = turns(0, 2);
+        first[0].model = Some("Qwen/Qwen3.8-27B".into());
+        first[0].blocks[0].tool_use_id = Some("call_1".into());
+        first[0].blocks[0].is_error = Some(false);
+        let mut ds = create(&uri, embedded(&first)).await.unwrap();
         build_indexes(&mut ds, |_| {}).await.unwrap();
 
         let full = embedded(&turns(2, 1));
-        let n_old = full.num_columns() - 1;
-        let old_fields: Vec<Field> = full.schema().fields()[..n_old].iter().map(|f| (**f).clone()).collect();
+        let old_fields: Vec<Field> = full.schema().fields()[..17].iter().map(|f| (**f).clone()).collect();
         let old_schema = Arc::new(Schema::new_with_metadata(old_fields, full.schema().metadata().clone()));
-        let old_batch = RecordBatch::try_new(old_schema.clone(), full.columns()[..n_old].to_vec()).unwrap();
+        let old_batch = RecordBatch::try_new(old_schema.clone(), full.columns()[..17].to_vec()).unwrap();
         ds.append(RecordBatchIterator::new([Ok(old_batch)], old_schema), None)
             .await
             .unwrap();
@@ -1865,7 +1906,11 @@ mod tests {
         let mut rows = chunks(&scan_rows(&ds, &[], None, None).await.unwrap());
         rows.sort_by_key(|c| c.seq);
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].repo, "acme/demo");
-        assert_eq!(rows[2].repo, "");
+        assert_eq!(rows[0].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
+        assert_eq!(rows[0].tool_use_id.as_deref(), Some("call_1"));
+        assert_eq!(rows[0].is_error, Some(false));
+        assert_eq!(rows[2].model, None);
+        assert_eq!(rows[2].tool_use_id, None);
+        assert_eq!(rows[2].is_error, None);
     }
 }

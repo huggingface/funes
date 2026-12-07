@@ -128,6 +128,11 @@ fn validate(t: &Turn) -> Result<()> {
     if !t.ts.ends_with('Z') || chrono::DateTime::parse_from_rfc3339(&t.ts).is_err() {
         bail!("ts {:?} is not RFC 3339 UTC (`Z`)", t.ts);
     }
+    if let Some(model) = &t.model {
+        if model.trim().is_empty() {
+            bail!("model {model:?} is empty");
+        }
+    }
     for (i, b) in t.blocks.iter().enumerate() {
         if !BLOCK_TYPES.contains(&b.block_type.as_str()) {
             bail!("blocks[{i}].block_type {:?} is unknown", b.block_type);
@@ -206,6 +211,7 @@ mod tests {
             (r#""seq":0,"#, "", "missing field"),
             (r#""seq":0,"#, r#""seq":0,"extra":1,"#, "unknown field"),
             (r#""seq":0,"#, r#""seq":0,"format":2,"#, "unknown format"),
+            (r#""seq":0,"#, r#""seq":0,"model":"   ","#, "model \"   \" is empty"),
         ];
         for (from, to, reason) in bad {
             let line = LINE.replace(from, to);
@@ -237,11 +243,13 @@ mod tests {
             seq: 0,
             ts: "2026-09-18T09:41:07Z".into(),
             role: "assistant".into(),
+            model: None,
             blocks: vec![Block {
                 block_type: "tool_use".into(),
                 text: "{}".into(),
                 tool_name: None,
                 tool_use_id: Some("call_1".into()),
+                is_error: None,
             }],
             source_path: String::new(),
             harness: "opencode".into(),
@@ -291,5 +299,23 @@ mod tests {
         write(dir.path(), "session.jsonl", &["{}"]);
         let err = source(dir.path()).units().err().expect("rejected").to_string();
         assert!(err.contains("session.jsonl"), "{err}");
+    }
+
+    #[test]
+    fn model_and_is_error_are_read_as_given() {
+        let dir = tempfile::tempdir().unwrap();
+        let turns = read_turns(&write(
+            dir.path(),
+            "t.funes.jsonl",
+            &[
+                r#"{"session_id":"s","turn_uuid":"t-1","seq":0,"ts":"2026-09-18T09:41:07Z","role":"assistant","model":"Qwen/Qwen3.8-27B","harness":"pi","blocks":[{"block_type":"tool_use","text":"{}","tool_name":"bash","tool_use_id":"c1"}]}"#,
+                r#"{"session_id":"s","turn_uuid":"t-2","seq":1,"ts":"2026-09-18T09:41:08Z","role":"tool","harness":"pi","blocks":[{"block_type":"tool_result","text":"Exit code 1","tool_name":"bash","tool_use_id":"c1","is_error":true}]}"#,
+            ],
+        ))
+        .unwrap();
+        assert_eq!(turns[0].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
+        assert_eq!(turns[0].blocks[0].is_error, None);
+        assert_eq!(turns[1].model, None);
+        assert_eq!(turns[1].blocks[0].is_error, Some(true));
     }
 }

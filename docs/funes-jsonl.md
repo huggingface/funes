@@ -44,6 +44,7 @@ Re-emit the file, or upgrade funes, and it is read again.
 | `harness` | string | yes | the producer's id: lowercase letters, digits, `-` (preferred) or `_` — `opencode`, `cline`, `github`. A stored facet; `recall --harness` filters on it. |
 | `cwd` | string | no | the working directory the conversation ran in, *as a path on the indexing machine*. funes derives the `workdir` and `repo` facets from it (`git -C <cwd> remote -v`). Absent → no repo facet. |
 | `parent_uuid` | string | no | the turn this one replies to. Stored; not used for ranking. |
+| `model` | string | no | the model that produced this turn, as its harness recorded it (non-empty when set). Stored, not used for ranking. |
 | `blocks` | array | yes | the turn's content, **complete and in order**. May be empty; an empty turn contributes no rows. |
 
 ## The block
@@ -54,6 +55,7 @@ Re-emit the file, or upgrade funes, and it is read again.
 | `text` | string | yes | the content. For `tool_use`, the call — arguments as text; for `tool_result`, the output. Markdown is fine; it is indexed as written. |
 | `tool_name` | string | no | the tool. funes never infers it: a block without a name renders without one. |
 | `tool_use_id` | string | no | pairs a `tool_result` with its `tool_use`. Stored as given; funes derives nothing from it. |
+| `is_error` | boolean | no | whether a `tool_result` failed, as the harness recorded it. Stored as given. |
 
 Any field not listed above is rejected, on either object — funes expects its producers to be exactly
 aligned on this contract, and would rather refuse a file than silently drop what it does not
@@ -106,7 +108,7 @@ follows from that.
 A file is accepted or rejected **whole**; nothing from a rejected file is written. Rejected: a line that
 is not a JSON object, an unknown field, a missing required field, a wrong type, an unknown
 `block_type`, a `ts` that is not RFC 3339 UTC (`Z`), a `format` funes does not know, a `:` in
-`session_id` or `turn_uuid`, a `harness` outside `[a-z0-9_-]`.
+`session_id` or `turn_uuid`, a `harness` outside `[a-z0-9_-]`, an empty `model`.
 
 Indexing a single file, a rejection fails the run. Indexing a directory, each file stands alone: a
 rejected file is reported with its first bad line, the run continues, the summary counts it under
@@ -140,9 +142,11 @@ Behaviour, not contract — it may evolve; the identity rule above will not.
 ## Versioning
 
 `format` is the version, per turn, `1` when absent. Changes are **additive only**: no field is ever
-renamed or removed, and a new optional field arrives with a new `format` value that funes learns to
-accept. A producer emitting a `format` funes does not know is rejected rather than misread, and an
-unknown field is rejected rather than dropped — so a file is either understood exactly or not at all.
+renamed or removed, and a new optional field arrives without a new `format` value, because a funes
+that does not know the field already rejects it. If an existing field ever had to change meaning,
+which that rejection cannot catch, the change would come with a new `format` value. A producer
+emitting a `format` funes does not know is rejected rather than misread, and an unknown field is
+rejected rather than dropped, so a file is either understood exactly or not at all.
 
 ## Examples
 
@@ -151,8 +155,8 @@ place it inside the assistant's turn):
 
 ```json
 {"format":1,"session_id":"b3f2e0c4","turn_uuid":"t-0001","seq":0,"ts":"2026-09-18T09:41:07Z","role":"user","harness":"opencode","cwd":"/home/me/dev/x","blocks":[{"block_type":"text","text":"why does the build fail on arm64?"}]}
-{"format":1,"session_id":"b3f2e0c4","turn_uuid":"t-0002","parent_uuid":"t-0001","seq":1,"ts":"2026-09-18T09:41:12Z","role":"assistant","harness":"opencode","cwd":"/home/me/dev/x","blocks":[{"block_type":"thinking","text":"check the target triple first"},{"block_type":"text","text":"Let me look at the CI config."},{"block_type":"tool_use","text":"{\"command\":\"cat .github/workflows/ci.yml\"}","tool_name":"bash","tool_use_id":"call_7"}]}
-{"format":1,"session_id":"b3f2e0c4","turn_uuid":"t-0003","parent_uuid":"t-0002","seq":2,"ts":"2026-09-18T09:41:13Z","role":"tool","harness":"opencode","cwd":"/home/me/dev/x","blocks":[{"block_type":"tool_result","text":"runs-on: ubuntu-latest\n…","tool_name":"bash","tool_use_id":"call_7"}]}
+{"format":1,"session_id":"b3f2e0c4","turn_uuid":"t-0002","parent_uuid":"t-0001","seq":1,"ts":"2026-09-18T09:41:12Z","role":"assistant","model":"Qwen/Qwen3.8-27B","harness":"opencode","cwd":"/home/me/dev/x","blocks":[{"block_type":"thinking","text":"check the target triple first"},{"block_type":"text","text":"Let me look at the CI config."},{"block_type":"tool_use","text":"{\"command\":\"cat .github/workflows/ci.yml\"}","tool_name":"bash","tool_use_id":"call_7"}]}
+{"format":1,"session_id":"b3f2e0c4","turn_uuid":"t-0003","parent_uuid":"t-0002","seq":2,"ts":"2026-09-18T09:41:13Z","role":"tool","harness":"opencode","cwd":"/home/me/dev/x","blocks":[{"block_type":"tool_result","text":"runs-on: ubuntu-latest\n…","tool_name":"bash","tool_use_id":"call_7","is_error":false}]}
 ```
 
 A GitHub issue thread: the thread is the session, the node id is the turn identity, the author's
