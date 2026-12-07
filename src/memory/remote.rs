@@ -133,6 +133,7 @@ pub(crate) async fn append(
             languages.add(batch);
         }
     }
+    dataset::ensure_columns(&mut ds, &schema).await?;
     let reader = RecordBatchIterator::new(batches.into_iter().map(Ok), schema);
     ds.append(reader, None)
         .await
@@ -1213,6 +1214,63 @@ mod tests {
         assert!(same_model(&ds, e5).is_ok());
         let err = same_model(&ds, bge).unwrap_err().to_string();
         assert!(err.contains(e5.id()) && err.contains(bge.id()), "{err}");
+    }
+
+    #[tokio::test]
+    async fn captured_append_adds_missing_nullable_columns() {
+        let uri = "shared-memory://upgrade-remote/chunks.lance";
+        let (store, _) = LanceObjectStore::from_uri(uri).await.unwrap();
+        let bge = EmbeddingModel::BgeSmallEn;
+        let turn = |seq: i64| crate::traces::Turn {
+            format: crate::traces::FORMAT_VERSION,
+            session_id: "s".into(),
+            cwd: None,
+            workdir: "w".into(),
+            turn_uuid: format!("t{seq}"),
+            parent_uuid: None,
+            seq,
+            ts: "2026-01-01T00:00:00Z".into(),
+            role: "tool".into(),
+            blocks: vec![crate::traces::Block {
+                block_type: "tool_result".into(),
+                text: format!("output {seq}"),
+                tool_name: Some("bash".into()),
+                tool_use_id: None,
+            }],
+            source_path: String::new(),
+            harness: "pi".into(),
+        };
+        let batch_of = |t: crate::traces::Turn, repo: &str| {
+            let mut c = crate::chunk::chunks_from_turns(&[t], true);
+            c[0].repo = repo.into();
+            let v = vec![vec![0.1f32; dataset::DIM as usize]; c.len()];
+            dataset::build_batch(bge, &c, Some(&v)).unwrap()
+        };
+
+        let first = batch_of(turn(0), "");
+        let mut base = Dataset::write(RecordBatchIterator::new([Ok(first)], dataset::schema(bge)), uri, None)
+            .await
+            .unwrap();
+        base.drop_columns(&["repo"]).await.unwrap();
+        let before = objects(store.inner.as_ref()).await;
+
+        let (mut ds, wrapper) = open_capturing(uri, HashMap::new()).await.unwrap();
+        let schema = dataset::schema(bge);
+        let second = batch_of(turn(1), "acme/demo");
+        dataset::ensure_columns(&mut ds, &schema).await.unwrap();
+        ds.append(RecordBatchIterator::new([Ok(second)], schema), None)
+            .await
+            .unwrap();
+        assert_eq!(objects(store.inner.as_ref()).await, before, "all writes captured");
+
+        for (path, body) in captured_files(&wrapper) {
+            store.inner.put(&path.as_str().into(), body.into()).await.unwrap();
+        }
+        let reopened = Dataset::open(uri).await.unwrap();
+        let rows = dataset::chunks(&dataset::scan_rows(&reopened, &[], None, None).await.unwrap());
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].repo, "");
+        assert_eq!(rows[1].repo, "acme/demo");
     }
 
     #[test]

@@ -12,7 +12,8 @@ use std::sync::Arc;
 use anyhow::{anyhow, Context, Result};
 use arrow_array::types::Float32Type;
 use arrow_array::{
-    Array, BooleanArray, FixedSizeListArray, Float32Array, Int64Array, RecordBatchIterator, StringArray, UInt64Array,
+    new_null_array, Array, BooleanArray, FixedSizeListArray, Float32Array, Int64Array, RecordBatchIterator,
+    StringArray, UInt64Array,
 };
 use arrow_schema::{DataType, Field, Schema};
 use arrow_select::filter::filter_record_batch;
@@ -22,7 +23,8 @@ use lance::dataset::builder::DatasetBuilder;
 use lance::dataset::optimize::{compact_files, plan_compaction, CompactionOptions};
 use lance::dataset::scanner::Scanner;
 use lance::dataset::{
-    Dataset, MergeInsertBuilder, MergeInsertWriteMode, WhenMatched, WhenNotMatched, WriteMode, WriteParams, ROW_ID,
+    Dataset, MergeInsertBuilder, MergeInsertWriteMode, NewColumnTransform, WhenMatched, WhenNotMatched, WriteMode,
+    WriteParams, ROW_ID,
 };
 use lance::index::vector::VectorIndexParams;
 use lance::index::{DatasetIndexExt, DatasetIndexInternalExt};
@@ -500,9 +502,28 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
 
 // ---- writes -----------------------------------------------------------------------------------
 
-/// Append `batch`'s rows.
+/// Add any columns of `target` that `ds` lacks, filled with nulls across existing fragments.
+pub(crate) async fn ensure_columns(ds: &mut Dataset, target: &Schema) -> Result<()> {
+    let existing = Schema::from(ds.schema());
+    let missing: Vec<Field> = target
+        .fields()
+        .iter()
+        .filter(|f| existing.column_with_name(f.name()).is_none())
+        .map(|f| (**f).clone())
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Box::pin(ds.add_columns(NewColumnTransform::AllNulls(Arc::new(Schema::new(missing))), None, None))
+        .await
+        .context("adding missing schema columns")?;
+    Ok(())
+}
+
+/// Append `batch`'s rows, adding any nullable columns `ds` lacks first.
 pub async fn append(ds: &mut Dataset, batch: RecordBatch) -> Result<()> {
     let schema = batch.schema();
+    ensure_columns(ds, &schema).await?;
     ds.append(RecordBatchIterator::new([Ok(batch)], schema), None)
         .await
         .context("appending rows")?;
@@ -535,11 +556,23 @@ pub async fn overwrite(uri: &str, batches: Vec<RecordBatch>, model: EmbeddingMod
     .context("rewriting the memory")
 }
 
-/// `batches` carrying `schema`, metadata included: a scan's batches drop it.
+/// `batches` carrying `schema` (metadata included), filling any absent nullable columns with nulls.
 pub(crate) fn restamped(schema: &Arc<Schema>, batches: Vec<RecordBatch>) -> Result<Vec<RecordBatch>> {
     batches
         .into_iter()
-        .map(|b| RecordBatch::try_new(schema.clone(), b.columns().to_vec()).context("re-stamping rows"))
+        .map(|b| {
+            let n = b.num_rows();
+            let cols = schema
+                .fields()
+                .iter()
+                .map(|f| match b.column_by_name(f.name()) {
+                    Some(c) => Ok(c.clone()),
+                    None if f.is_nullable() => Ok(new_null_array(f.data_type(), n)),
+                    None => Err(anyhow!("batch lacks non-nullable column {}", f.name())),
+                })
+                .collect::<Result<Vec<_>>>()?;
+            RecordBatch::try_new(schema.clone(), cols).context("re-stamping rows")
+        })
         .collect()
 }
 
@@ -1773,5 +1806,61 @@ mod tests {
                 "repo",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn append_and_restamp_add_missing_nullable_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = table_uri(dir.path());
+        let mut ds = create(&uri, embedded(&turns(0, 2))).await.unwrap();
+        build_indexes(&mut ds, |_| {}).await.unwrap();
+        ds.drop_columns(&["repo"]).await.unwrap();
+        assert!(!has_column(&ds, "repo"));
+
+        let old_batches = scan_rows(&ds, &[], None, None).await.unwrap();
+        let old_chunks = chunks(&old_batches);
+        assert_eq!(old_chunks.len(), 2);
+        assert_eq!(old_chunks[0].repo, "");
+        let padded = restamped(&schema(model::ENGLISH), old_batches).unwrap();
+        assert_eq!(padded[0].num_columns(), schema(model::ENGLISH).fields().len());
+
+        let mut next = chunk::chunks_from_turns(&turns(2, 1), true);
+        next[0].repo = "acme/demo".into();
+        let batch = build_batch(model::ENGLISH, &next, Some(&vectors(1))).unwrap();
+        append(&mut ds, batch).await.unwrap();
+
+        let all = chunks(&scan_rows(&ds, &[], None, None).await.unwrap());
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0].repo, "");
+        assert_eq!(all[2].repo, "acme/demo");
+        assert!(sub_index_counts(&ds).await.unwrap().contains_key(FTS_INDEX));
+    }
+
+    #[tokio::test]
+    async fn append_and_compact_accept_batches_missing_trailing_nullable_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = table_uri(dir.path());
+        let mut first = chunk::chunks_from_turns(&turns(0, 2), true);
+        first[0].repo = "acme/demo".into();
+        let first_batch = build_batch(model::ENGLISH, &first, Some(&vectors(2))).unwrap();
+        let mut ds = create(&uri, first_batch).await.unwrap();
+        build_indexes(&mut ds, |_| {}).await.unwrap();
+
+        let full = embedded(&turns(2, 1));
+        let n_old = full.num_columns() - 1;
+        let old_fields: Vec<Field> = full.schema().fields()[..n_old].iter().map(|f| (**f).clone()).collect();
+        let old_schema = Arc::new(Schema::new_with_metadata(old_fields, full.schema().metadata().clone()));
+        let old_batch = RecordBatch::try_new(old_schema.clone(), full.columns()[..n_old].to_vec()).unwrap();
+        ds.append(RecordBatchIterator::new([Ok(old_batch)], old_schema), None)
+            .await
+            .unwrap();
+
+        compact_fragments(&mut ds, |_| {}).await.unwrap();
+        build_indexes(&mut ds, |_| {}).await.unwrap();
+        let mut rows = chunks(&scan_rows(&ds, &[], None, None).await.unwrap());
+        rows.sort_by_key(|c| c.seq);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].repo, "acme/demo");
+        assert_eq!(rows[2].repo, "");
     }
 }
