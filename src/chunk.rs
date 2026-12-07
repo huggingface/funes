@@ -65,6 +65,8 @@ pub struct Chunk {
     /// The session's source repo(s) as `owner/name`, space-joined; empty when unresolvable.
     pub repo: String,
     pub tool_use_id: Option<String>,
+    pub model: Option<String>,
+    pub is_error: Option<bool>,
 }
 
 /// A missing tool name renders as the literal "None".
@@ -305,6 +307,8 @@ pub fn chunks_from_turns(turns: &[Turn], include_thinking: bool) -> Vec<Chunk> {
                     harness: turn.harness.clone(),
                     repo: String::new(),
                     tool_use_id: block.tool_use_id.clone(),
+                    model: turn.model.clone(),
+                    is_error: block.is_error,
                 });
             }
         }
@@ -344,6 +348,7 @@ mod tests {
             text: text.into(),
             tool_name: tool_name.map(str::to_string),
             tool_use_id: None,
+            is_error: None,
         }
     }
 
@@ -358,6 +363,7 @@ mod tests {
             seq: 7,
             ts: "2026-01-01T00:00:00Z".into(),
             role: "assistant".into(),
+            model: None,
             blocks,
             source_path: "/x.jsonl".into(),
             harness: "claude_code".into(),
@@ -502,13 +508,17 @@ mod tests {
         let long: String = (0..600).map(|i| format!("word{i} ")).collect();
         let mut blk = block("tool_result", &long, Some("bash"));
         blk.tool_use_id = Some("call_9".into());
-        let t = turn(vec![blk]);
+        blk.is_error = Some(true);
+        let mut t = turn(vec![blk]);
+        t.model = Some("Qwen/Qwen3.8-27B".into());
         let fresh = chunks_from_turns(std::slice::from_ref(&t), true);
         let rendered = render("tool_result", &long, &Some("bash".into()));
         let re = resplit(&fresh[0], &rendered, Some("bash".into()));
         assert!(re.len() > 1);
         for c in fresh.iter().chain(&re) {
             assert_eq!(c.tool_use_id.as_deref(), Some("call_9"));
+            assert_eq!(c.model.as_deref(), Some("Qwen/Qwen3.8-27B"));
+            assert_eq!(c.is_error, Some(true));
         }
     }
 

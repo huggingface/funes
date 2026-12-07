@@ -896,11 +896,13 @@ mod tests {
             seq: idx,
             ts: "2026-01-01T00:00:00Z".into(),
             role: "assistant".into(),
+            model: None,
             blocks: vec![Block {
                 block_type: "text".into(),
                 text: block_text.into(),
                 tool_name: None,
                 tool_use_id: None,
+                is_error: None,
             }],
             source_path: "/x.jsonl".into(),
             harness: "claude_code".into(),

@@ -44,6 +44,8 @@ pub struct Block {
     pub tool_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_use_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_error: Option<bool>,
 }
 
 /// The serde derives on [`Turn`] and [`Block`] are the serialized turn format, `docs/funes-jsonl.md`.
@@ -65,6 +67,8 @@ pub struct Turn {
     pub seq: i64,
     pub ts: String,
     pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub blocks: Vec<Block>,
     #[serde(skip)]
     pub source_path: String,

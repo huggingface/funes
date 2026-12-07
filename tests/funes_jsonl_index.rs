@@ -137,6 +137,33 @@ async fn turns_files_are_indexed_and_invalid_ones_rejected() {
         vec![("with".to_string(), own_repo), ("without".to_string(), String::new())]
     );
 
+    let meta = dir.path().join("meta.funes.jsonl");
+    std::fs::write(
+        &meta,
+        concat!(
+            r#"{"session_id":"meta","turn_uuid":"t1","seq":0,"ts":"2026-09-18T14:00:00Z","role":"assistant","model":"Qwen/Qwen3.8-27B","harness":"pi","blocks":[{"block_type":"tool_use","text":"{}","tool_name":"bash","tool_use_id":"c7"}]}"#,
+            "\n",
+            r#"{"session_id":"meta","turn_uuid":"t2","seq":1,"ts":"2026-09-18T14:00:01Z","role":"tool","harness":"pi","blocks":[{"block_type":"tool_result","text":"Exit code 1","tool_name":"bash","tool_use_id":"c7","is_error":true}]}"#,
+            "\n"
+        ),
+    )
+    .unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("FUNES_HOME", home.path());
+    index(&meta).await.unwrap();
+    let ds = dataset::open(&dataset::table_uri(home::memory_dir()), Default::default())
+        .await
+        .unwrap();
+    let mut chunks = dataset::chunks(&dataset::scan_rows(&ds, &[], None, None).await.unwrap());
+    chunks.sort_by_key(|c| c.seq);
+    assert_eq!(chunks.len(), 2);
+    assert_eq!(chunks[0].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
+    assert_eq!(chunks[0].tool_use_id.as_deref(), Some("c7"));
+    assert_eq!(chunks[0].is_error, None);
+    assert_eq!(chunks[1].model, None);
+    assert_eq!(chunks[1].tool_use_id.as_deref(), Some("c7"));
+    assert_eq!(chunks[1].is_error, Some(true));
+
     // A directory funes revisits, the shape a producer's spool takes: the first run indexes what it
     // can and fails on the file it refuses, and the second, finding the good file unchanged and the
     // bad one already refused, reports nothing and exits zero.

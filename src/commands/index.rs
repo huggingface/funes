@@ -1335,6 +1335,8 @@ mod tests {
                     harness: "test".into(),
                     repo: String::new(),
                     tool_use_id: None,
+                    model: None,
+                    is_error: None,
                 })
             })
             .collect();
@@ -1724,11 +1726,13 @@ mod tests {
             seq: 0,
             ts: String::new(),
             role: "tool".into(),
+            model: None,
             blocks: vec![traces::Block {
                 block_type: "tool_result".into(),
                 text: r#"{"image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="} key=TOPSECRET"#.into(),
                 tool_name: None,
                 tool_use_id: None,
+                is_error: None,
             }],
             source_path: String::new(),
             harness: "codex".into(),
@@ -1753,11 +1757,13 @@ mod tests {
                 seq: 0,
                 ts: String::new(),
                 role: "user".into(),
+                model: None,
                 blocks: vec![traces::Block {
                     block_type: "text".into(),
                     text: "x".repeat(bytes),
                     tool_name: None,
                     tool_use_id: None,
+                    is_error: None,
                 }],
                 source_path: String::new(),
                 harness: "claude_code".into(),

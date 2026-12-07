@@ -1221,7 +1221,7 @@ mod tests {
         let uri = "shared-memory://upgrade-remote/chunks.lance";
         let (store, _) = LanceObjectStore::from_uri(uri).await.unwrap();
         let bge = EmbeddingModel::BgeSmallEn;
-        let turn = |seq: i64| crate::traces::Turn {
+        let turn = |seq: i64, model: Option<&str>, call: Option<&str>, err: Option<bool>| crate::traces::Turn {
             format: crate::traces::FORMAT_VERSION,
             session_id: "s".into(),
             cwd: None,
@@ -1231,32 +1231,33 @@ mod tests {
             seq,
             ts: "2026-01-01T00:00:00Z".into(),
             role: "tool".into(),
+            model: model.map(str::to_string),
             blocks: vec![crate::traces::Block {
                 block_type: "tool_result".into(),
                 text: format!("output {seq}"),
                 tool_name: Some("bash".into()),
-                tool_use_id: None,
+                tool_use_id: call.map(str::to_string),
+                is_error: err,
             }],
             source_path: String::new(),
             harness: "pi".into(),
         };
-        let batch_of = |t: crate::traces::Turn, repo: &str| {
-            let mut c = crate::chunk::chunks_from_turns(&[t], true);
-            c[0].repo = repo.into();
+        let batch_of = |t: crate::traces::Turn| {
+            let c = crate::chunk::chunks_from_turns(&[t], true);
             let v = vec![vec![0.1f32; dataset::DIM as usize]; c.len()];
             dataset::build_batch(bge, &c, Some(&v)).unwrap()
         };
 
-        let first = batch_of(turn(0), "");
+        let first = batch_of(turn(0, None, None, None));
         let mut base = Dataset::write(RecordBatchIterator::new([Ok(first)], dataset::schema(bge)), uri, None)
             .await
             .unwrap();
-        base.drop_columns(&["repo"]).await.unwrap();
+        base.drop_columns(&["tool_use_id", "model", "is_error"]).await.unwrap();
         let before = objects(store.inner.as_ref()).await;
 
         let (mut ds, wrapper) = open_capturing(uri, HashMap::new()).await.unwrap();
         let schema = dataset::schema(bge);
-        let second = batch_of(turn(1), "acme/demo");
+        let second = batch_of(turn(1, Some("Qwen/Qwen3.8-27B"), Some("c1"), Some(true)));
         dataset::ensure_columns(&mut ds, &schema).await.unwrap();
         ds.append(RecordBatchIterator::new([Ok(second)], schema), None)
             .await
@@ -1269,8 +1270,10 @@ mod tests {
         let reopened = Dataset::open(uri).await.unwrap();
         let rows = dataset::chunks(&dataset::scan_rows(&reopened, &[], None, None).await.unwrap());
         assert_eq!(rows.len(), 2);
-        assert_eq!(rows[0].repo, "");
-        assert_eq!(rows[1].repo, "acme/demo");
+        assert_eq!(rows[0].tool_use_id, None);
+        assert_eq!(rows[1].tool_use_id.as_deref(), Some("c1"));
+        assert_eq!(rows[1].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
+        assert_eq!(rows[1].is_error, Some(true));
     }
 
     #[test]
