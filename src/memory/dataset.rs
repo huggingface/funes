@@ -460,6 +460,7 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
             source_path,
             harness,
             repo,
+            tool_use_id,
         ) = (
             s("id"),
             s("text"),
@@ -474,6 +475,7 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
             s("source_path"),
             s("harness"),
             s("repo"),
+            s("tool_use_id"),
         );
         let (seq, block_idx, split_idx) = (n("seq"), n("block_idx"), n("split_idx"));
         for i in 0..b.num_rows() {
@@ -494,6 +496,7 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
                 split_idx: split_idx.get(i),
                 harness: harness.get(i).to_string(),
                 repo: repo.get(i).to_string(),
+                tool_use_id: tool_use_id.opt(i).map(str::to_string),
             });
         }
     }
@@ -964,6 +967,7 @@ pub(crate) fn schema(model: EmbeddingModel) -> Arc<Schema> {
             // came first, then `repo` — each appended in turn.
             utf8("harness"),
             utf8("repo"),
+            utf8("tool_use_id"),
         ],
         HashMap::from([("embedding_model".to_string(), model.id().to_string())]),
     ))
@@ -1004,6 +1008,7 @@ pub(crate) fn build_batch(
             Arc::new(vector),
             Arc::new(s(&|c| Some(c.harness.clone()))),
             Arc::new(s(&|c| Some(c.repo.clone()))),
+            Arc::new(s(&|c| c.tool_use_id.clone())),
         ],
     )?)
 }
@@ -1804,6 +1809,7 @@ mod tests {
                 "vector",
                 "harness",
                 "repo",
+                "tool_use_id",
             ]
         );
     }
@@ -1814,25 +1820,24 @@ mod tests {
         let uri = table_uri(dir.path());
         let mut ds = create(&uri, embedded(&turns(0, 2))).await.unwrap();
         build_indexes(&mut ds, |_| {}).await.unwrap();
-        ds.drop_columns(&["repo"]).await.unwrap();
-        assert!(!has_column(&ds, "repo"));
+        ds.drop_columns(&["tool_use_id"]).await.unwrap();
+        assert!(!has_column(&ds, "tool_use_id"));
 
         let old_batches = scan_rows(&ds, &[], None, None).await.unwrap();
         let old_chunks = chunks(&old_batches);
         assert_eq!(old_chunks.len(), 2);
-        assert_eq!(old_chunks[0].repo, "");
+        assert_eq!(old_chunks[0].tool_use_id, None);
         let padded = restamped(&schema(model::ENGLISH), old_batches).unwrap();
         assert_eq!(padded[0].num_columns(), schema(model::ENGLISH).fields().len());
 
-        let mut next = chunk::chunks_from_turns(&turns(2, 1), true);
-        next[0].repo = "acme/demo".into();
-        let batch = build_batch(model::ENGLISH, &next, Some(&vectors(1))).unwrap();
-        append(&mut ds, batch).await.unwrap();
+        let mut next = turns(2, 1);
+        next[0].blocks[0].tool_use_id = Some("call_42".into());
+        append(&mut ds, embedded(&next)).await.unwrap();
 
         let all = chunks(&scan_rows(&ds, &[], None, None).await.unwrap());
         assert_eq!(all.len(), 3);
-        assert_eq!(all[0].repo, "");
-        assert_eq!(all[2].repo, "acme/demo");
+        assert_eq!(all[0].tool_use_id, None);
+        assert_eq!(all[2].tool_use_id.as_deref(), Some("call_42"));
         assert!(sub_index_counts(&ds).await.unwrap().contains_key(FTS_INDEX));
     }
 
