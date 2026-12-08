@@ -136,6 +136,29 @@ impl Target {
         Ok(vec![pool, local])
     }
 
+    /// [`Self::session_pools`], refusing to degrade offline: an export of a remote memory must
+    /// fail when unreachable rather than write unredacted local sessions in its place.
+    pub(crate) async fn strict_session_pools(&self) -> Result<Vec<SessionPool>> {
+        let Some(uri) = self.overlaid() else {
+            return Ok(vec![SessionPool::open_strict(&self.memory).await?]);
+        };
+        let (pool, owed) = tokio::join!(SessionPool::open_strict(&self.memory), async {
+            let owed = receipt::owed_sessions(uri).await?;
+            if owed.is_empty() {
+                return Ok(None);
+            }
+            let mut local = SessionPool::open_strict(&Memory::local()).await?;
+            local.retain(|s| owed.contains(&s.session_id));
+            anyhow::Ok(Some((local, owed)))
+        });
+        let mut pool = pool?;
+        let Some((local, owed)) = owed? else {
+            return Ok(vec![pool]);
+        };
+        pool.retain(|s| !owed.contains(&s.session_id));
+        Ok(vec![pool, local])
+    }
+
     /// Whether this host still owes the bound memory rows of `session_id`.
     pub(crate) async fn owes_session(&self, session_id: &str) -> Result<bool> {
         match self.overlaid() {

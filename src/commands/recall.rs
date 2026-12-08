@@ -167,20 +167,20 @@ fn parse_day(s: &str) -> Result<NaiveDate> {
 
 /// The days from `since` through `until`, each an optional `YYYY-MM-DD`, both inclusive.
 #[derive(Default)]
-struct DayRange<'a> {
-    since: Option<&'a str>,
-    until: Option<&'a str>,
+pub(crate) struct DayRange<'a> {
+    pub(crate) since: Option<&'a str>,
+    pub(crate) until: Option<&'a str>,
 }
 
 impl DayRange<'_> {
     /// Whether the day `ts` falls on is in the range.
-    fn holds(&self, ts: &str) -> bool {
+    pub(crate) fn holds(&self, ts: &str) -> bool {
         let d = day(ts);
         self.since.is_none_or(|s| d >= s) && self.until.is_none_or(|u| d <= u)
     }
 
     /// The error a bound that is not a date deserves, else nothing.
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         for bound in [self.since, self.until].into_iter().flatten() {
             parse_day(bound)?;
         }
@@ -204,7 +204,7 @@ impl DayRange<'_> {
 
 /// A repo as the one `owner/name` identity it names. A row's `repo` holds nothing else, so any
 /// other value would match no turn, and read as a repo that has none.
-fn parse_repo(s: &str) -> Result<&str> {
+pub(crate) fn parse_repo(s: &str) -> Result<&str> {
     match s.split_once('/') {
         Some((owner, name))
             if !owner.is_empty() && !name.is_empty() && !name.contains('/') && !s.contains(char::is_whitespace) =>
@@ -245,7 +245,7 @@ fn build_where(
 /// The stored `harness` facets a `--harness` value names. `claude` and `claude_code` name each
 /// other: Claude's turns were stored under the second before its integration wrote the first, and
 /// a memory may hold both. Any other value matches as given.
-fn harness_spellings(h: String) -> Vec<String> {
+pub(crate) fn harness_spellings(h: String) -> Vec<String> {
     match h.as_str() {
         "claude" | "claude_code" => vec!["claude_code".to_string(), "claude".to_string()],
         _ => vec![h],
@@ -294,14 +294,20 @@ async fn open_for_read(memory: &Memory) -> Result<ReadOutcome> {
     }
 }
 
-/// A caller that named a memory must never silently read a different one: surfaces the errors
-/// [`open_for_read`] would, and refuses the offline degrade the read verbs apply.
-pub async fn check_readable(memory: &Memory) -> Result<()> {
+/// Open `memory` without degrading offline: a caller that named a memory or exports files must
+/// never silently read a different one.
+pub(crate) async fn open_dataset(memory: &Memory) -> Result<Dataset> {
     match open_for_read(memory).await? {
-        ReadOutcome::Ready(_) => Ok(()),
+        ReadOutcome::Ready(ds) => Ok(ds),
         ReadOutcome::NoIndex => Err(no_index_error()),
         ReadOutcome::Offline => Err(memory.offline_error()),
     }
+}
+
+/// A caller that named a memory must never silently read a different one: surfaces the errors
+/// [`open_for_read`] would, and refuses the offline degrade the read verbs apply.
+pub async fn check_readable(memory: &Memory) -> Result<()> {
+    open_dataset(memory).await.map(|_| ())
 }
 
 /// Open a memory for reading, applying the fallback [`open_for_read`] leaves to the caller: an
@@ -1100,10 +1106,11 @@ pub async fn sessions(target: impl Into<Target>, filter: SessionFilter) -> Resul
 
 /// One memory's sessions, before a listing pools, filters and pages them.
 pub struct SessionPool {
-    ds: Dataset,
+    pub(crate) ds: Dataset,
     note: String,
-    label: String,
-    sessions: Vec<Session>,
+    pub(crate) label: String,
+    pub(crate) source: String,
+    pub(crate) sessions: Vec<Session>,
 }
 
 impl SessionPool {
@@ -1115,11 +1122,34 @@ impl SessionPool {
     /// Open `memory` and fold its rows into sessions.
     pub async fn open(memory: &Memory) -> Result<Self> {
         let read = open_read(memory).await?;
+        let source = if memory.is_default_local() || read.note.is_some() {
+            "local".to_string()
+        } else {
+            memory.label()
+        };
         Ok(Self {
             sessions: scan_sessions(&read.ds).await?,
             note: read.note.unwrap_or_default(),
             label: read.memory_label.unwrap_or_else(|| memory.label()),
+            source,
             ds: read.ds,
+        })
+    }
+
+    /// Open `memory` without degrading offline, and fold its rows into sessions.
+    pub(crate) async fn open_strict(memory: &Memory) -> Result<Self> {
+        let ds = open_dataset(memory).await?;
+        let source = if memory.is_default_local() {
+            "local".to_string()
+        } else {
+            memory.label()
+        };
+        Ok(Self {
+            sessions: scan_sessions(&ds).await?,
+            note: String::new(),
+            label: memory.label(),
+            source,
+            ds,
         })
     }
 }
