@@ -1337,6 +1337,7 @@ mod tests {
                     tool_use_id: None,
                     model: None,
                     is_error: None,
+                    cwd: None,
                 })
             })
             .collect();

@@ -42,7 +42,7 @@ Re-emit the file, or upgrade funes, and it is read again.
 | `ts` | string | yes | when the turn happened, RFC 3339 **in UTC, `Z` suffix** — `2026-09-18T09:41:07Z`. Printed on every hit and turn; a session's earliest dates it for `sessions --since/--until`. |
 | `role` | string | yes | who speaks. One dimension per producer, no default bucket. Agents: `user` / `assistant` / `tool` / `system`. A tracker might use `member` / `contributor` / `bot`. |
 | `harness` | string | yes | the producer's id: lowercase letters, digits, `-` (preferred) or `_` — `opencode`, `cline`, `github`. A stored facet; `recall --harness` filters on it. |
-| `cwd` | string | no | the working directory the conversation ran in, *as a path on the indexing machine*. funes derives the `workdir` and `repo` facets from it (`git -C <cwd> remote -v`). Absent → no repo facet. |
+| `cwd` | string | no | the working directory the conversation ran in, *as a path on the indexing machine*. Stored as given, and funes derives the `workdir` and `repo` facets from it (`git -C <cwd> remote -v`). Absent → no repo facet. |
 | `parent_uuid` | string | no | the turn this one replies to. Stored; not used for ranking. |
 | `model` | string | no | the model that produced this turn, as its harness recorded it (non-empty when set). Stored, not used for ranking. |
 | `blocks` | array | yes | the turn's content, **complete and in order**. May be empty; an empty turn contributes no rows. |
