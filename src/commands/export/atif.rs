@@ -189,29 +189,52 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
 
     let mut steps: Vec<Step> = Vec::new();
     // Open calls of the active `agent` step: `(step_idx, call_id, tool_name)`. Cleared whenever a
-    // new step starts so a missing result never shifts pairings in later turns.
+    // new step starts so a missing result never shifts pairings in later steps.
     let mut open_calls: Vec<(usize, String, Option<String>)> = Vec::new();
+    // Whether the last step is an agent response that no input has followed yet. A harness may
+    // write one response as several assistant turns (Claude writes each block as its own turn), and
+    // they all belong to that step. A turn of another role or a tool result is input.
+    let mut responding = false;
     let mut orphan_results = 0usize;
 
     for turn in ordered {
+        if turn.role != "assistant" {
+            responding = false;
+        }
         match turn.role.as_str() {
             "assistant" => {
                 if turn.blocks.iter().any(|b| b.block_type != "tool_result") {
-                    open_calls.clear();
-                    let step_idx = steps.len();
-                    let mut texts = Vec::new();
-                    let mut thoughts = Vec::new();
-                    let mut calls = Vec::new();
+                    if !responding {
+                        open_calls.clear();
+                        steps.push(Step {
+                            step_id: steps.len() + 1,
+                            timestamp: non_empty(&turn.ts),
+                            source: "agent",
+                            model_name: None,
+                            message: String::new(),
+                            reasoning_content: None,
+                            tool_calls: None,
+                            observation: None,
+                        });
+                        responding = true;
+                    }
+                    let step_idx = steps.len() - 1;
+                    let step = &mut steps[step_idx];
+                    if step.model_name.is_none() {
+                        step.model_name = non_empty_opt(&turn.model).map(str::to_string);
+                    }
                     for block in &turn.blocks {
                         match block.block_type.as_str() {
-                            "text" if !block.text.is_empty() => texts.push(block.text.as_str()),
-                            "thinking" if !block.text.is_empty() => thoughts.push(block.text.as_str()),
+                            "text" if !block.text.is_empty() => push_line(&mut step.message, &block.text),
+                            "thinking" if !block.text.is_empty() => {
+                                push_line(step.reasoning_content.get_or_insert_with(String::new), &block.text)
+                            }
                             "tool_use" => {
                                 let call_id = non_empty_opt(&block.tool_use_id)
                                     .map(str::to_string)
                                     .unwrap_or_else(|| format!("{}:{}", turn.turn_uuid, block.block_idx));
                                 open_calls.push((step_idx, call_id.clone(), block.tool_name.clone()));
-                                calls.push(ToolCall {
+                                step.tool_calls.get_or_insert_with(Vec::new).push(ToolCall {
                                     tool_call_id: call_id,
                                     function_name: block.tool_name.clone().unwrap_or_default(),
                                     arguments: parse_arguments(&block.text),
@@ -220,18 +243,9 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
                             _ => {}
                         }
                     }
-                    steps.push(Step {
-                        step_id: step_idx + 1,
-                        timestamp: non_empty(&turn.ts),
-                        source: "agent",
-                        model_name: non_empty_opt(&turn.model).map(str::to_string),
-                        message: texts.join("\n"),
-                        reasoning_content: (!thoughts.is_empty()).then(|| thoughts.join("\n")),
-                        tool_calls: (!calls.is_empty()).then_some(calls),
-                        observation: None,
-                    });
                 }
                 for block in turn.blocks.iter().filter(|b| b.block_type == "tool_result") {
+                    responding = false;
                     if !attach_result(&mut steps, &mut open_calls, block) {
                         orphan_results += 1;
                     }
@@ -334,6 +348,14 @@ fn attach_result(steps: &mut [Step], open_calls: &mut Vec<(usize, String, Option
     let (step_idx, call_id, _) = open_calls.remove(pos);
     push_observation(&mut steps[step_idx], call_id, block.text.clone(), extra);
     true
+}
+
+/// Append `text` to `buf`, on a new line when `buf` already holds text.
+fn push_line(buf: &mut String, text: &str) {
+    if !buf.is_empty() {
+        buf.push('\n');
+    }
+    buf.push_str(text);
 }
 
 fn push_observation(step: &mut Step, source_call_id: String, content: String, extra: Option<ResultExtra>) {
@@ -499,6 +521,68 @@ mod tests {
         let step2_obs = traj.steps[1].observation.as_ref().unwrap();
         assert_eq!(step2_obs.results[0].source_call_id, "t2:0");
         assert_eq!(step2_obs.results[0].content, "me");
+    }
+
+    #[test]
+    fn merges_a_response_written_across_turns_and_pairs_its_unkeyed_calls() {
+        // Claude's shape: one response written as a turn per block, its parallel calls without ids.
+        let usr = turn(0, "user", vec![block(0, "text", "What is in the repo?")]);
+        let think = turn(
+            1,
+            "assistant",
+            vec![block(0, "thinking", "List it, then read the README.")],
+        );
+        let mut say = turn(2, "assistant", vec![block(0, "text", "Checking.")]);
+        say.model = Some("claude-model".into());
+        let mut ls = block(0, "tool_use", r#"{"command":"ls"}"#);
+        ls.tool_name = Some("Bash".into());
+        let mut read = block(0, "tool_use", r#"{"file_path":"README.md"}"#);
+        read.tool_name = Some("Read".into());
+        let (call_ls, call_read) = (turn(3, "assistant", vec![ls]), turn(4, "assistant", vec![read]));
+        let mut ls_out = block(0, "tool_result", "README.md");
+        ls_out.tool_name = Some("Bash".into());
+        let mut read_out = block(0, "tool_result", "# funes");
+        read_out.tool_name = Some("Read".into());
+        let (res_ls, res_read) = (turn(5, "tool", vec![ls_out]), turn(6, "tool", vec![read_out]));
+        let done = turn(7, "assistant", vec![block(0, "text", "A README.")]);
+
+        let Outcome::Exported(traj) = build_trajectory(
+            "s4",
+            "claude",
+            "local:s4".into(),
+            &[usr, think, say, call_ls, call_read, res_ls, res_read, done],
+        ) else {
+            panic!("expected exported trajectory");
+        };
+
+        assert_eq!(traj.steps.len(), 3);
+        let response = &traj.steps[1];
+        assert_eq!(response.timestamp.as_deref(), Some("2026-12-08T08:00:01Z"));
+        assert_eq!(response.model_name.as_deref(), Some("claude-model"));
+        assert_eq!(
+            response.reasoning_content.as_deref(),
+            Some("List it, then read the README.")
+        );
+        assert_eq!(response.message, "Checking.");
+        let calls: Vec<&str> = response
+            .tool_calls
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|c| c.tool_call_id.as_str())
+            .collect();
+        assert_eq!(calls, ["t3:0", "t4:0"]);
+        let results: Vec<(&str, &str)> = response
+            .observation
+            .as_ref()
+            .unwrap()
+            .results
+            .iter()
+            .map(|r| (r.source_call_id.as_str(), r.content.as_str()))
+            .collect();
+        assert_eq!(results, [("t3:0", "README.md"), ("t4:0", "# funes")]);
+        assert_eq!(traj.steps[2].message, "A README.");
+        assert_eq!(traj.extra.orphan_results, 0);
     }
 
     #[test]
