@@ -57,7 +57,7 @@ An exported file is rebuilt from what the memory stores, not from the agent's ra
 - **Excluded thinking:** `reasoning_content` is absent when the memory was indexed with
   `--no-thinking`.
 - **Turns indexed before these columns existed:** older rows lack `cwd`, `model_name`, `is_error`,
-  and real tool call ids (their tool results pair with calls in order within the turn, under
+  and real tool call ids (their tool results pair with calls in order within the step, under
   synthetic ids). Re-indexing into the same memory skips chunks it already holds, so older sessions
   gain these fields only in a memory rebuilt from the agents' original session logs.
 - **Fields funes never stored:** token counts (`metrics`, `final_metrics`), tool JSON schemas
