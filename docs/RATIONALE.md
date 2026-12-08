@@ -177,6 +177,20 @@ and keep only those that improve recall:
 > one memory's questions scored within noise of equal shares, and each agent writes a different mix
 > of block types. Splitting the pool evenly between prose and tool traffic lost most of the gain.
 
+## Why funes exports ATIF instead of exposing its table
+
+A memory holds your sessions across agents (and, once pushed, a redacted copy of them) even after
+the original harness logs are gone or on another machine. Without [`funes export`](export.md),
+getting whole sessions back out would mean reading `chunks.lance` directly. `chunks.lance` is an
+internal retrieval layout (overlapping text splits, rendered tool labels, nullable migrated columns)
+that needs to change as search and indexing evolve, so funes keeps it private rather than freezing
+it as a public schema.
+
+Exporting [ATIF](https://harborframework.com) (Harbor's Agent Trajectory Interchange Format) instead
+of funes's own ingest format avoids a funes-only schema on the way out: ATIF already models
+multi-turn prompts, reasoning, tool calls, and observations, ships a standalone validator, and plugs
+into existing viewers and OpenTelemetry bridges.
+
 ## Where this leaves funes
 
 funes is the **verbatim recall layer**: the man who forgets nothing, with discrimination. It
