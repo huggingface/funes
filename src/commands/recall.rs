@@ -118,7 +118,8 @@ pub struct Session {
     pub last_ts: String,
     pub workdir: String,
     pub harness: String,
-    /// The session's source repo(s) as `owner/name`, space-joined; empty when unresolvable.
+    /// The repos its turns' checkouts resolved to, as `owner/name`, space-joined in the order its
+    /// turns first name them. Empty when none resolved.
     pub repo: String,
     /// Distinct turns, not rows: chunking is an indexing artifact, and a turn is what `get` reads,
     /// so this counts (seq, turn_uuid) pairs. A uuid alone would undercount — a compacted
@@ -129,7 +130,8 @@ pub struct Session {
 }
 
 impl Session {
-    /// Best available provenance: the repo when the checkout resolved, else the working directory.
+    /// Best available provenance: the session's first repo when a checkout resolved, else the
+    /// working directory.
     pub fn origin(&self) -> &str {
         self.repo.split_whitespace().next().unwrap_or(&self.workdir)
     }
@@ -1286,11 +1288,13 @@ async fn scan_sessions(ds: &Dataset) -> Result<Vec<Session>> {
             cols.push(migrated);
         }
     }
-    // A session's fold: its distinct turns and the highest seq seen, which names the last one.
+    // A session's fold: its distinct turns, the highest seq seen, which names the last one, and the
+    // lowest seq naming each of its repos.
     struct Fold {
         session: Session,
         turns: HashSet<(i64, String)>,
         last_seq: i64,
+        repos: HashMap<String, i64>,
     }
     let by_id: HashMap<String, Fold> = dataset::scan_fold(ds, &cols, None, None, HashMap::new(), |mut by_id, batch| {
         let (sid, ts, wd, turn, harness, repo) = (
@@ -1312,12 +1316,13 @@ async fn scan_sessions(ds: &Dataset) -> Result<Vec<Session>> {
                     last_ts: ts.get(i).to_string(),
                     workdir: wd.get(i).to_string(),
                     harness: harness.get(i).to_string(),
-                    repo: repo.get(i).to_string(),
+                    repo: String::new(),
                     turns: 0,
                     first_prompt: String::new(),
                 },
                 turns: HashSet::new(),
                 last_seq: row_seq,
+                repos: HashMap::new(),
             });
             // Rows arrive in scan order, not time order, so the first one seen isn't the earliest.
             let row_ts = ts.get(i).to_string();
@@ -1330,6 +1335,16 @@ async fn scan_sessions(ds: &Dataset) -> Result<Vec<Session>> {
                 fold.last_seq = row_seq;
                 fold.session.last_ts = row_ts;
             }
+            // Each row names the repos of its own turn's checkout, and a session can move between
+            // checkouts, so every row counts.
+            for name in repo.get(i).split_whitespace() {
+                match fold.repos.get_mut(name) {
+                    Some(first) => *first = (*first).min(row_seq),
+                    None => {
+                        fold.repos.insert(name.to_string(), row_seq);
+                    }
+                }
+            }
             fold.turns.insert((row_seq, turn.get(i).to_string()));
         }
         by_id
@@ -1338,9 +1353,14 @@ async fn scan_sessions(ds: &Dataset) -> Result<Vec<Session>> {
 
     let mut out: Vec<Session> = by_id
         .into_values()
-        .map(|fold| Session {
-            turns: fold.turns.len(),
-            ..fold.session
+        .map(|fold| {
+            let mut repos: Vec<(i64, String)> = fold.repos.into_iter().map(|(name, seq)| (seq, name)).collect();
+            repos.sort();
+            Session {
+                turns: fold.turns.len(),
+                repo: repos.into_iter().map(|(_, name)| name).collect::<Vec<_>>().join(" "),
+                ..fold.session
+            }
         })
         .collect();
     out.sort_by(|a, b| (&a.ts, &a.session_id).cmp(&(&b.ts, &b.session_id)));
@@ -2452,6 +2472,48 @@ mod tests {
         .unwrap();
         let err = search.candidates(&memory, &|_| ()).await.err().expect("a refusal");
         assert!(err.to_string().contains("predates the repo facet"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_session_holds_the_repos_of_all_its_turns_the_first_reached_first() {
+        let dir = tempfile::tempdir().unwrap();
+        // Rows are scanned in this order, not in turn order: the first row read is a later turn in
+        // another repo, and acme/widget is read at seq 3 before seq 1.
+        let repos = [
+            (2, "acme/gadget upstream/gadget"),
+            (3, "acme/widget"),
+            (0, ""),
+            (1, "acme/widget"),
+        ];
+        let turns: Vec<Turn> = repos
+            .iter()
+            .map(|(seq, _)| text_turn("moved", *seq, "user", "A narwhal parses transcripts."))
+            .collect();
+        let mut chunks = chunk::chunks_from_turns(&turns, true);
+        for c in &mut chunks {
+            let (_, repo) = repos.iter().find(|(seq, _)| *seq == c.seq).unwrap();
+            c.repo = repo.to_string();
+        }
+        let vectors = vec![vec![0.0f32; dataset::DIM as usize]; chunks.len()];
+        let batch = dataset::build_batch(dataset::model::ENGLISH, &chunks, Some(&vectors)).unwrap();
+        let reader = RecordBatchIterator::new(vec![Ok(batch)], dataset::schema(dataset::model::ENGLISH));
+        let ds = Dataset::write(reader, dir.path().to_str().unwrap(), None)
+            .await
+            .unwrap();
+
+        let sessions = scan_sessions(&ds).await.unwrap();
+        let [moved] = &sessions[..] else {
+            panic!("one session, got {}", sessions.len())
+        };
+        assert_eq!(moved.repo, "acme/widget acme/gadget upstream/gadget");
+        assert_eq!(moved.origin(), "acme/widget");
+        for repo in ["acme/widget", "acme/gadget", "upstream/gadget"] {
+            let filter = SessionFilter {
+                repo: Some(repo.into()),
+                ..Default::default()
+            };
+            assert!(filter.keeps(moved), "--repo {repo}");
+        }
     }
 
     #[test]
