@@ -7,7 +7,7 @@
 
 use funes::agents;
 use funes::commands::target::Target;
-use funes::commands::{add, ask, bind, compact, index, mcp, push, recall, scrub, sketch, update};
+use funes::commands::{add, ask, bind, compact, export, index, mcp, push, recall, scrub, sketch, update};
 use funes::hub;
 use funes::memory;
 use funes::ui::banner::Banner;
@@ -15,6 +15,7 @@ use funes::ui::banner::Banner;
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
+use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(name = "funes", version, about = "Recall over your past AI agent sessions.")]
@@ -181,6 +182,30 @@ enum Cmd {
         #[command(flatten)]
         memory: MemoryOpts,
     },
+    /// Export a memory's sessions as ATIF v1.7 trajectory files.
+    Export {
+        /// Directory to write `<session_id>.json` trajectory files into.
+        #[arg(value_name = "DIR")]
+        dir: PathBuf,
+        /// Keep only sessions of this harness, as the turns carry it (`claude` also matches the
+        /// older `claude_code`).
+        #[arg(long)]
+        harness: Option<String>,
+        /// Keep only sessions whose checkout resolved to this repo (`owner/name`).
+        #[arg(long, value_name = "OWNER/NAME")]
+        repo: Option<String>,
+        /// Keep only sessions that started on or after this date (`YYYY-MM-DD`).
+        #[arg(long, value_name = "DATE")]
+        since: Option<String>,
+        /// Keep only sessions that started on or before this date (`YYYY-MM-DD`).
+        #[arg(long, value_name = "DATE")]
+        until: Option<String>,
+        /// Export only these sessions.
+        #[arg(long, value_name = "SESSION")]
+        sessions: Vec<String>,
+        #[command(flatten)]
+        memory: MemoryOpts,
+    },
     /// Show the local index, and the memory this host is bound to with what this host has yet to
     /// push there.
     Status,
@@ -342,6 +367,7 @@ async fn run() -> Result<()> {
             | Cmd::Sessions { .. }
             | Cmd::Scan { .. }
             | Cmd::Sketch { .. }
+            | Cmd::Export { .. }
             | Cmd::Status
             | Cmd::Ask { .. }
     ) {
@@ -434,6 +460,25 @@ async fn run() -> Result<()> {
             );
             Ok(())
         }
+        Cmd::Export {
+            dir,
+            harness,
+            repo,
+            since,
+            until,
+            sessions,
+            memory,
+        } => {
+            let filter = export::ExportFilter {
+                harness,
+                repo,
+                since,
+                until,
+                sessions,
+            };
+            print!("{}", export::run(&dir, memory.resolve()?, filter).await?);
+            Ok(())
+        }
         Cmd::Get {
             session_id,
             from,
@@ -518,6 +563,49 @@ mod tests {
             let cli = Cli::try_parse_from(["funes", "push", "org/memory", flag]).unwrap();
             assert!(matches!(cli.cmd, Cmd::Push { compact: true, .. }), "{flag}");
         }
+    }
+
+    #[test]
+    fn export_parses_filters_and_repeatable_sessions() {
+        let cli = Cli::try_parse_from([
+            "funes",
+            "export",
+            "trajs",
+            "--harness",
+            "pi",
+            "--repo",
+            "huggingface/funes",
+            "--since",
+            "2026-12-01",
+            "--until",
+            "2026-12-08",
+            "--sessions",
+            "s1",
+            "--sessions",
+            "s2",
+            "--memory",
+            "org/memory",
+        ])
+        .unwrap();
+        let Cmd::Export {
+            dir,
+            harness,
+            repo,
+            since,
+            until,
+            sessions,
+            memory,
+        } = cli.cmd
+        else {
+            panic!("expected Export");
+        };
+        assert_eq!(dir, std::path::Path::new("trajs"));
+        assert_eq!(harness.as_deref(), Some("pi"));
+        assert_eq!(repo.as_deref(), Some("huggingface/funes"));
+        assert_eq!(since.as_deref(), Some("2026-12-01"));
+        assert_eq!(until.as_deref(), Some("2026-12-08"));
+        assert_eq!(sessions, vec!["s1", "s2"]);
+        assert_eq!(memory.memory.as_deref(), Some("org/memory"));
     }
 
     #[test]
