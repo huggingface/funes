@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use arrow_array::{Array, ArrayRef, Int64Array, StringArray};
+use arrow_array::{Array, ArrayRef, BooleanArray, Int64Array, StringArray};
 use funes::commands::index::run_index;
 use funes::commands::recall::{self, SessionFilter};
 use funes::home;
@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 static HOME: Mutex<()> = Mutex::const_new(());
 
 /// Every stored column but `source_path` and the vector.
-const COLS: [&str; 15] = [
+const COLS: [&str; 19] = [
     "id",
     "text",
     "session_id",
@@ -35,6 +35,10 @@ const COLS: [&str; 15] = [
     "split_idx",
     "harness",
     "repo",
+    "tool_use_id",
+    "model",
+    "is_error",
+    "cwd",
 ];
 
 fn fixture(name: &str) -> PathBuf {
@@ -68,6 +72,9 @@ fn cell(col: &ArrayRef, i: usize) -> String {
         return a.value(i).to_string();
     }
     if let Some(a) = col.as_any().downcast_ref::<Int64Array>() {
+        return a.value(i).to_string();
+    }
+    if let Some(a) = col.as_any().downcast_ref::<BooleanArray>() {
         return a.value(i).to_string();
     }
     panic!("unexpected column type {:?}", col.data_type())

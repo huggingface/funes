@@ -30,7 +30,7 @@ async fn exports_golden_atif_and_applies_filters_and_encoding() {
     assert_eq!(exported, include_str!("fixtures/export/expected.atif.json"));
 
     // Add a non-agent issue session, a claude_code session with `/` in its id and a long split
-    // output, then check skipping, `--harness claude` expansion, `--sessions`, and `--since`.
+    // output, then check skipping, `--harness claude` expansion, and each filter on its own.
     index::run_index(&support::fixture("github_issue.funes.jsonl"), false, None)
         .await
         .unwrap();
@@ -102,6 +102,45 @@ async fn exports_golden_atif_and_applies_filters_and_encoding() {
     assert!(claude_out.path().join("org%2Frun#7.json").exists());
     assert!(!claude_out.path().join("calc-fix.json").exists());
 
+    // Each filter on its own keeps only the sessions it matches: calc-fix is a pi session from
+    // December, run in `/app`, and org/run#7 a claude_code session from October, run in this checkout.
+    for (flag, filter, kept) in [
+        (
+            "--sessions",
+            ExportFilter {
+                sessions: vec!["calc-fix".into()],
+                ..Default::default()
+            },
+            "calc-fix.json",
+        ),
+        (
+            "--repo",
+            ExportFilter {
+                repo: Some(repo_arg.into()),
+                ..Default::default()
+            },
+            "org%2Frun#7.json",
+        ),
+        (
+            "--since",
+            ExportFilter {
+                since: Some("2026-11-01".into()),
+                ..Default::default()
+            },
+            "calc-fix.json",
+        ),
+        (
+            "--until",
+            ExportFilter {
+                until: Some("2026-11-01".into()),
+                ..Default::default()
+            },
+            "org%2Frun#7.json",
+        ),
+    ] {
+        assert_eq!(exported_files(filter).await, [kept], "{flag}");
+    }
+
     // Naming an unknown session fails before writing anything.
     let bad_out = tempfile::tempdir().unwrap();
     let err = export::run(
@@ -116,4 +155,16 @@ async fn exports_golden_atif_and_applies_filters_and_encoding() {
     .unwrap_err()
     .to_string();
     assert!(err.contains("no session missing-id"), "{err}");
+}
+
+/// The files an export of the local memory with `filter` writes, sorted.
+async fn exported_files(filter: ExportFilter) -> Vec<String> {
+    let out = tempfile::tempdir().unwrap();
+    export::run(out.path(), Memory::local(), filter).await.unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(out.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }
