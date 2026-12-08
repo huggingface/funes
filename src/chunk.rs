@@ -139,6 +139,22 @@ fn render(block_type: &str, text: &str, tool_name: &Option<String>) -> String {
     }
 }
 
+/// Strip the `[tool_use …]` or `[tool_result …]` label [`render`] added.
+pub fn unrender<'a>(block_type: &str, rendered: &'a str, tool_name: Option<&str>) -> &'a str {
+    let label = match block_type {
+        "tool_use" => format!("[tool_use {}]", tool_name.unwrap_or("None")),
+        "tool_result" => match tool_name {
+            Some(n) => format!("[tool_result {n}]"),
+            None => "[tool_result]".to_string(),
+        },
+        _ => return rendered,
+    };
+    match rendered.strip_prefix(&label) {
+        Some(rest) => rest.strip_prefix(' ').unwrap_or(rest),
+        None => rendered,
+    }
+}
+
 /// Last code-point index of `target` in `chars[start..end)`, or -1 if absent.
 fn rfind(chars: &[char], target: char, start: usize, end: usize) -> i64 {
     (start..end)
@@ -386,6 +402,25 @@ mod tests {
         );
         assert_eq!(render("tool_result", "out", &None), "[tool_result] out");
         assert_eq!(render("text", "hello", &None), "hello");
+    }
+
+    #[test]
+    fn unrender_inverts_render() {
+        for (block_type, text, tool_name) in [
+            ("text", "hello", None),
+            ("thinking", "check target triple", None),
+            ("tool_use", r#"{"a":1}"#, Some("Bash")),
+            ("tool_use", "{}", None),
+            ("tool_use", "", Some("Bash")),
+            ("tool_result", "out", Some("Read")),
+            ("tool_result", "    1\tindented line", Some("Read")),
+            ("tool_result", "out", None),
+            ("tool_result", "", None),
+        ] {
+            let opt_name = tool_name.map(str::to_string);
+            let rendered = render(block_type, text, &opt_name);
+            assert_eq!(unrender(block_type, &rendered, tool_name), text);
+        }
     }
 
     #[test]
