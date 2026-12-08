@@ -67,6 +67,8 @@ pub struct Chunk {
     pub tool_use_id: Option<String>,
     pub model: Option<String>,
     pub is_error: Option<bool>,
+    /// The turn's `cwd` as given, where `workdir` is its munged facet.
+    pub cwd: Option<String>,
 }
 
 /// A missing tool name renders as the literal "None".
@@ -309,6 +311,7 @@ pub fn chunks_from_turns(turns: &[Turn], include_thinking: bool) -> Vec<Chunk> {
                     tool_use_id: block.tool_use_id.clone(),
                     model: turn.model.clone(),
                     is_error: block.is_error,
+                    cwd: turn.cwd.clone(),
                 });
             }
         }
@@ -511,6 +514,7 @@ mod tests {
         blk.is_error = Some(true);
         let mut t = turn(vec![blk]);
         t.model = Some("Qwen/Qwen3.8-27B".into());
+        t.cwd = Some("/home/me/llama.cpp".into());
         let fresh = chunks_from_turns(std::slice::from_ref(&t), true);
         let rendered = render("tool_result", &long, &Some("bash".into()));
         let re = resplit(&fresh[0], &rendered, Some("bash".into()));
@@ -519,6 +523,7 @@ mod tests {
             assert_eq!(c.tool_use_id.as_deref(), Some("call_9"));
             assert_eq!(c.model.as_deref(), Some("Qwen/Qwen3.8-27B"));
             assert_eq!(c.is_error, Some(true));
+            assert_eq!(c.cwd.as_deref(), Some("/home/me/llama.cpp"));
         }
     }
 

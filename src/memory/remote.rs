@@ -1252,7 +1252,9 @@ mod tests {
         let mut base = Dataset::write(RecordBatchIterator::new([Ok(first)], dataset::schema(bge)), uri, None)
             .await
             .unwrap();
-        base.drop_columns(&["tool_use_id", "model", "is_error"]).await.unwrap();
+        base.drop_columns(&["tool_use_id", "model", "is_error", "cwd"])
+            .await
+            .unwrap();
         let before = objects(store.inner.as_ref()).await;
 
         let (mut ds, wrapper) = open_capturing(uri, HashMap::new()).await.unwrap();

@@ -477,6 +477,7 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
             repo,
             tool_use_id,
             model,
+            cwd,
         ) = (
             s("id"),
             s("text"),
@@ -493,6 +494,7 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
             s("repo"),
             s("tool_use_id"),
             s("model"),
+            s("cwd"),
         );
         let (seq, block_idx, split_idx) = (n("seq"), n("block_idx"), n("split_idx"));
         let is_error = bools(b, "is_error");
@@ -517,6 +519,7 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
                 tool_use_id: tool_use_id.opt(i).map(str::to_string),
                 model: model.opt(i).map(str::to_string),
                 is_error: is_error.opt(i),
+                cwd: cwd.opt(i).map(str::to_string),
             });
         }
     }
@@ -990,6 +993,7 @@ pub(crate) fn schema(model: EmbeddingModel) -> Arc<Schema> {
             utf8("tool_use_id"),
             utf8("model"),
             Field::new("is_error", DataType::Boolean, true),
+            utf8("cwd"),
         ],
         HashMap::from([("embedding_model".to_string(), model.id().to_string())]),
     ))
@@ -1034,6 +1038,7 @@ pub(crate) fn build_batch(
             Arc::new(s(&|c| c.tool_use_id.clone())),
             Arc::new(s(&|c| c.model.clone())),
             Arc::new(b(&|c| c.is_error)),
+            Arc::new(s(&|c| c.cwd.clone())),
         ],
     )?)
 }
@@ -1840,6 +1845,7 @@ mod tests {
                 "tool_use_id",
                 "model",
                 "is_error",
+                "cwd",
             ]
         );
     }
@@ -1850,7 +1856,9 @@ mod tests {
         let uri = table_uri(dir.path());
         let mut ds = create(&uri, embedded(&turns(0, 2))).await.unwrap();
         build_indexes(&mut ds, |_| {}).await.unwrap();
-        ds.drop_columns(&["tool_use_id", "model", "is_error"]).await.unwrap();
+        ds.drop_columns(&["tool_use_id", "model", "is_error", "cwd"])
+            .await
+            .unwrap();
         assert!(!has_column(&ds, "tool_use_id"));
 
         let old_batches = scan_rows(&ds, &[], None, None).await.unwrap();
@@ -1859,11 +1867,13 @@ mod tests {
         assert_eq!(old_chunks[0].tool_use_id, None);
         assert_eq!(old_chunks[0].model, None);
         assert_eq!(old_chunks[0].is_error, None);
+        assert_eq!(old_chunks[0].cwd, None);
         let padded = restamped(&schema(model::ENGLISH), old_batches).unwrap();
         assert_eq!(padded[0].num_columns(), schema(model::ENGLISH).fields().len());
 
         let mut v2 = turns(2, 1);
         v2[0].model = Some("Qwen/Qwen3.8-27B".into());
+        v2[0].cwd = Some("/home/me/llama.cpp".into());
         v2[0].blocks = vec![Block {
             block_type: "tool_result".into(),
             text: "Exit code 1".into(),
@@ -1879,6 +1889,7 @@ mod tests {
         assert_eq!(all[2].tool_use_id.as_deref(), Some("call_42"));
         assert_eq!(all[2].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
         assert_eq!(all[2].is_error, Some(true));
+        assert_eq!(all[2].cwd.as_deref(), Some("/home/me/llama.cpp"));
         assert!(sub_index_counts(&ds).await.unwrap().contains_key(FTS_INDEX));
     }
 
@@ -1890,6 +1901,7 @@ mod tests {
         first[0].model = Some("Qwen/Qwen3.8-27B".into());
         first[0].blocks[0].tool_use_id = Some("call_1".into());
         first[0].blocks[0].is_error = Some(false);
+        first[0].cwd = Some("/home/me/llama.cpp".into());
         let mut ds = create(&uri, embedded(&first)).await.unwrap();
         build_indexes(&mut ds, |_| {}).await.unwrap();
 
@@ -1909,8 +1921,10 @@ mod tests {
         assert_eq!(rows[0].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
         assert_eq!(rows[0].tool_use_id.as_deref(), Some("call_1"));
         assert_eq!(rows[0].is_error, Some(false));
+        assert_eq!(rows[0].cwd.as_deref(), Some("/home/me/llama.cpp"));
         assert_eq!(rows[2].model, None);
         assert_eq!(rows[2].tool_use_id, None);
         assert_eq!(rows[2].is_error, None);
+        assert_eq!(rows[2].cwd, None);
     }
 }
