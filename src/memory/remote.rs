@@ -50,7 +50,7 @@ use hf_hub::repository::{CommitInfo, CommitOperation, RepoTreeEntry};
 use hf_hub::{HFError, HFRepository, RepoTypeDataset};
 use lance::dataset::builder::DatasetBuilder;
 use lance::dataset::transaction::{Operation, Transaction};
-use lance::dataset::{ColumnAlteration, CommitBuilder, Dataset, NewColumnTransform, WriteParams};
+use lance::dataset::{CommitBuilder, Dataset, NewColumnTransform, WriteParams};
 use lance::Error as LanceError;
 use lance_io::object_store::WrappingObjectStore;
 use object_store::list::PaginatedListStore;
@@ -518,33 +518,6 @@ async fn commit_in_parts(
         oid = info.commit_oid;
     }
     Ok(oid)
-}
-
-/// Rename a column on the remote dataset in one head-guarded commit. `alter_columns` is
-/// metadata-only (the captured writes are a new manifest and transaction, no data files), so the
-/// commit is small whatever the memory's size. Returns the new commit oid. A moved head is an
-/// error, not a retry: a rename is an exclusive-writer operation.
-pub async fn rename_column(
-    repo: &HFRepository<RepoTypeDataset>,
-    dataset_uri: &str,
-    storage_options: HashMap<String, String>,
-    rev: &str,
-    message: String,
-    from: &str,
-    to: &str,
-) -> Result<String> {
-    let parent = head_oid(repo, rev).await?;
-    let (mut ds, wrapper) = open_capturing(dataset_uri, storage_options).await?;
-    ds.alter_columns(&[ColumnAlteration::new(from.into()).rename(to.into())])
-        .await
-        .context("renaming the remote column")?;
-    let files = captured_files(&wrapper);
-    ensure!(!files.is_empty(), "the rename produced no files to commit");
-    let (ops, _dir) = write_ops(&files)?;
-    let info = send_commit(repo, ops, Some(parent), rev, message)
-        .await
-        .map_err(|e| anyhow::Error::new(e).context("rename commit failed"))?;
-    Ok(info.commit_oid.unwrap_or_else(|| "?".to_string()))
 }
 
 /// Add a column to the remote dataset via `add_columns`, landing the new column's files in one
