@@ -118,8 +118,7 @@ pub struct Session {
     pub last_ts: String,
     pub workdir: String,
     pub harness: String,
-    /// The repos its turns' checkouts resolved to, as `owner/name`, space-joined in the order its
-    /// turns first name them. Empty when none resolved.
+    /// The session's source repo(s) as `owner/name`, space-joined; empty when unresolvable.
     pub repo: String,
     /// Distinct turns, not rows: chunking is an indexing artifact, and a turn is what `get` reads,
     /// so this counts (seq, turn_uuid) pairs. A uuid alone would undercount — a compacted
@@ -130,8 +129,7 @@ pub struct Session {
 }
 
 impl Session {
-    /// Best available provenance: the session's first repo when a checkout resolved, else the
-    /// working directory.
+    /// Best available provenance: the repo when the checkout resolved, else the working directory.
     pub fn origin(&self) -> &str {
         self.repo.split_whitespace().next().unwrap_or(&self.workdir)
     }
@@ -1288,8 +1286,7 @@ async fn scan_sessions(ds: &Dataset) -> Result<Vec<Session>> {
             cols.push(migrated);
         }
     }
-    // A session's fold: its distinct turns, the highest seq seen, which names the last one, and the
-    // lowest seq naming each of its repos.
+    // A session's fold: its distinct turns and the highest seq seen, which names the last one.
     struct Fold {
         session: Session,
         turns: HashSet<(i64, String)>,
@@ -1335,8 +1332,6 @@ async fn scan_sessions(ds: &Dataset) -> Result<Vec<Session>> {
                 fold.last_seq = row_seq;
                 fold.session.last_ts = row_ts;
             }
-            // Each row names the repos of its own turn's checkout, and a session can move between
-            // checkouts, so every row counts.
             for name in repo.get(i).split_whitespace() {
                 match fold.repos.get_mut(name) {
                     Some(first) => *first = (*first).min(row_seq),
@@ -2477,8 +2472,7 @@ mod tests {
     #[tokio::test]
     async fn a_session_holds_the_repos_of_all_its_turns_the_first_reached_first() {
         let dir = tempfile::tempdir().unwrap();
-        // Rows are scanned in this order, not in turn order: the first row read is a later turn in
-        // another repo, and acme/widget is read at seq 3 before seq 1.
+        // Rows are scanned in this order, not in turn order.
         let repos = [
             (2, "acme/gadget upstream/gadget"),
             (3, "acme/widget"),
