@@ -7,6 +7,7 @@ pub mod add;
 pub mod ask;
 pub mod bind;
 pub mod compact;
+pub mod export;
 pub mod index;
 pub mod mcp;
 pub mod push;
