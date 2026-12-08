@@ -526,6 +526,19 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
     out
 }
 
+/// Every [`Chunk`] of `ds` that `filter` keeps, without reading `vector`. Absent migrated
+/// columns read as null.
+pub async fn scan_chunks(ds: &Dataset, filter: Option<&str>) -> Result<Vec<Chunk>> {
+    let schema = Schema::from(ds.schema());
+    let cols: Vec<&str> = schema
+        .fields()
+        .iter()
+        .map(|f| f.name().as_str())
+        .filter(|&name| name != "vector")
+        .collect();
+    Ok(chunks(&scan_rows(ds, &cols, filter, None).await?))
+}
+
 // ---- writes -----------------------------------------------------------------------------------
 
 /// Add any columns of `target` that `ds` lacks, filled with nulls across existing fragments.
@@ -1868,6 +1881,7 @@ mod tests {
         assert_eq!(old_chunks[0].model, None);
         assert_eq!(old_chunks[0].is_error, None);
         assert_eq!(old_chunks[0].cwd, None);
+        assert_eq!(scan_chunks(&ds, None).await.unwrap()[0].cwd, None);
         let padded = restamped(&schema(model::ENGLISH), old_batches).unwrap();
         assert_eq!(padded[0].num_columns(), schema(model::ENGLISH).fields().len());
 
@@ -1883,7 +1897,7 @@ mod tests {
         }];
         append(&mut ds, embedded(&v2)).await.unwrap();
 
-        let all = chunks(&scan_rows(&ds, &[], None, None).await.unwrap());
+        let all = scan_chunks(&ds, None).await.unwrap();
         assert_eq!(all.len(), 3);
         assert_eq!(all[0].model, None);
         assert_eq!(all[2].tool_use_id.as_deref(), Some("call_42"));
