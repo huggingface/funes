@@ -18,6 +18,7 @@ This directory contains the user guides and design notes for
 
 - [Publishing and sharing](push.md) — publish a memory to the Hugging Face Hub and share it across
   machines or teams.
+- [Exporting trajectories](export.md) — export a memory's sessions as ATIF v1.7 trajectory files.
 - [Configuration and local files](configuration.md) — state paths, caches, authentication,
   integration files, and environment overrides.
 - [Remote-memory caching](hub-caching.md) — how `hf://` recall caches immutable Lance files.
