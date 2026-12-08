@@ -9,7 +9,7 @@ use std::process::Command;
 
 use funes::commands::export::{self, ExportFilter};
 use funes::commands::index;
-use funes::commands::target::Target;
+use funes::memory::Memory;
 use serde_json::Value;
 
 #[tokio::test]
@@ -21,7 +21,7 @@ async fn exports_golden_atif_and_applies_filters_and_encoding() {
     index::run_index(&fixture, false, None).await.unwrap();
 
     let out = tempfile::tempdir().unwrap();
-    let report = export::run(out.path(), Target::resolve(None).unwrap(), ExportFilter::default())
+    let report = export::run(out.path(), Memory::local(), ExportFilter::default())
         .await
         .unwrap();
     assert_eq!(report, format!("exported 1 session(s) to {}\n", out.path().display()));
@@ -70,7 +70,7 @@ async fn exports_golden_atif_and_applies_filters_and_encoding() {
     index::run_index(&extra_file, false, None).await.unwrap();
 
     let all_out = tempfile::tempdir().unwrap();
-    let report = export::run(all_out.path(), Target::resolve(None).unwrap(), ExportFilter::default())
+    let report = export::run(all_out.path(), Memory::local(), ExportFilter::default())
         .await
         .unwrap();
     assert_eq!(
@@ -106,7 +106,7 @@ async fn exports_golden_atif_and_applies_filters_and_encoding() {
     let bad_out = tempfile::tempdir().unwrap();
     let err = export::run(
         bad_out.path(),
-        Target::resolve(None).unwrap(),
+        Memory::local(),
         ExportFilter {
             sessions: vec!["missing-id".into()],
             ..Default::default()

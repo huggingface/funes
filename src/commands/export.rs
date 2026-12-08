@@ -2,10 +2,9 @@
 
 pub mod atif;
 
-use super::recall::{self, DayRange, Session};
-use super::target::Target;
+use super::recall::{self, DayRange, Session, SessionPool};
 use crate::chunk::Chunk;
-use crate::memory::dataset;
+use crate::memory::{dataset, Memory};
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -57,49 +56,38 @@ impl ExportFilter {
     }
 }
 
-/// Export the matching sessions of `target` as `<dir>/<session_id>.json` ATIF v1.7 files and
+/// Export the matching sessions of `memory` as `<dir>/<session_id>.json` ATIF v1.7 files and
 /// return the summary line.
-pub async fn run(dir: &Path, target: impl Into<Target>, filter: ExportFilter) -> Result<String> {
+pub async fn run(dir: &Path, memory: Memory, filter: ExportFilter) -> Result<String> {
     filter.check()?;
-    let target = target.into();
-    let label = target.memory().label();
-    let mut pools = target.strict_session_pools().await?;
+    let pool = SessionPool::open_strict(&memory).await?;
 
-    let mut seen = HashSet::new();
-    let mut all: Vec<(usize, Session)> = Vec::new();
-    for (i, pool) in pools.iter_mut().enumerate() {
-        let sessions = std::mem::take(&mut pool.sessions);
-        all.extend(
-            sessions
-                .into_iter()
-                .filter(|s| seen.insert(s.session_id.clone()))
-                .map(|s| (i, s)),
-        );
-    }
     if !filter.sessions.is_empty() {
+        let known: HashSet<&str> = pool.sessions.iter().map(|s| s.session_id.as_str()).collect();
         let mut missing = Vec::new();
         let mut checked = HashSet::new();
         for s in &filter.sessions {
-            if checked.insert(s.as_str()) && !seen.contains(s.as_str()) {
+            if checked.insert(s.as_str()) && !known.contains(s.as_str()) {
                 missing.push(s.as_str());
             }
         }
         if !missing.is_empty() {
-            bail!("no session {} in {label}", missing.join(", "));
+            bail!("no session {} in {}", missing.join(", "), memory.label());
         }
     }
 
-    all.sort_by(|(_, a), (_, b)| (&a.ts, &a.session_id).cmp(&(&b.ts, &b.session_id)));
     let harnesses = filter
         .harness
         .clone()
         .map(recall::harness_spellings)
         .unwrap_or_default();
     let named: HashSet<&str> = filter.sessions.iter().map(String::as_str).collect();
-    let matched: Vec<(usize, Session)> = all
-        .into_iter()
-        .filter(|(_, s)| filter.keeps(s, &harnesses, &named))
+    let mut matched: Vec<&Session> = pool
+        .sessions
+        .iter()
+        .filter(|s| filter.keeps(s, &harnesses, &named))
         .collect();
+    matched.sort_by(|a, b| (&a.ts, &a.session_id).cmp(&(&b.ts, &b.session_id)));
 
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
 
@@ -107,33 +95,27 @@ pub async fn run(dir: &Path, target: impl Into<Target>, filter: ExportFilter) ->
     let mut skipped: BTreeMap<atif::SkipReason, usize> = BTreeMap::new();
     let mut orphan_results = 0usize;
 
-    for (pool_idx, pool) in pools.iter().enumerate() {
-        let ids: Vec<&str> = matched
-            .iter()
-            .filter(|(idx, _)| *idx == pool_idx)
-            .map(|(_, s)| s.session_id.as_str())
-            .collect();
-        for batch_ids in ids.chunks(BATCH_SESSIONS) {
-            let clause = dataset::in_list("session_id", batch_ids.iter().copied());
-            let chunks = dataset::scan_chunks(&pool.ds, Some(&clause)).await?;
-            let mut by_session: HashMap<String, Vec<Chunk>> = HashMap::new();
-            for chunk in chunks {
-                by_session.entry(chunk.session_id.clone()).or_default().push(chunk);
-            }
-            for &session_id in batch_ids {
-                let session_chunks = by_session.remove(session_id).unwrap_or_default();
-                let (harness, turns) = atif::turns_from_chunks(&session_chunks);
-                let source_ref = format!("{}:{session_id}", pool.source);
-                match atif::build_trajectory(session_id, &harness, source_ref, &turns) {
-                    atif::Outcome::Exported(trajectory) => {
-                        orphan_results += trajectory.extra.orphan_results;
-                        let dest = dir.join(filename(session_id));
-                        write_trajectory(dir, &dest, &trajectory)?;
-                        written += 1;
-                    }
-                    atif::Outcome::Skipped(reason) => {
-                        *skipped.entry(reason).or_insert(0) += 1;
-                    }
+    let ids: Vec<&str> = matched.iter().map(|s| s.session_id.as_str()).collect();
+    for batch_ids in ids.chunks(BATCH_SESSIONS) {
+        let clause = dataset::in_list("session_id", batch_ids.iter().copied());
+        let chunks = dataset::scan_chunks(&pool.ds, Some(&clause)).await?;
+        let mut by_session: HashMap<String, Vec<Chunk>> = HashMap::new();
+        for chunk in chunks {
+            by_session.entry(chunk.session_id.clone()).or_default().push(chunk);
+        }
+        for &session_id in batch_ids {
+            let session_chunks = by_session.remove(session_id).unwrap_or_default();
+            let (harness, turns) = atif::turns_from_chunks(&session_chunks);
+            let source_ref = format!("{}:{session_id}", pool.source);
+            match atif::build_trajectory(session_id, &harness, source_ref, &turns) {
+                atif::Outcome::Exported(trajectory) => {
+                    orphan_results += trajectory.extra.orphan_results;
+                    let dest = dir.join(filename(session_id));
+                    write_trajectory(dir, &dest, &trajectory)?;
+                    written += 1;
+                }
+                atif::Outcome::Skipped(reason) => {
+                    *skipped.entry(reason).or_insert(0) += 1;
                 }
             }
         }
