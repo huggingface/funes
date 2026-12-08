@@ -203,8 +203,10 @@ enum Cmd {
         /// Export only these sessions.
         #[arg(long, value_name = "SESSION")]
         sessions: Vec<String>,
-        #[command(flatten)]
-        memory: MemoryOpts,
+        /// Memory to export: a local path, `<org>/<repo>`, or a full `hf://…` URI. Omit for your
+        /// local memory.
+        #[arg(long, value_name = "MEMORY")]
+        memory: Option<String>,
     },
     /// Show the local index, and the memory this host is bound to with what this host has yet to
     /// push there.
@@ -476,7 +478,7 @@ async fn run() -> Result<()> {
                 until,
                 sessions,
             };
-            print!("{}", export::run(&dir, memory.resolve()?, filter).await?);
+            print!("{}", export::run(&dir, memory::Memory::resolve(memory), filter).await?);
             Ok(())
         }
         Cmd::Get {
@@ -605,7 +607,7 @@ mod tests {
         assert_eq!(since.as_deref(), Some("2026-12-01"));
         assert_eq!(until.as_deref(), Some("2026-12-08"));
         assert_eq!(sessions, vec!["s1", "s2"]);
-        assert_eq!(memory.memory.as_deref(), Some("org/memory"));
+        assert_eq!(memory.as_deref(), Some("org/memory"));
     }
 
     #[test]

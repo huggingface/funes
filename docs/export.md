@@ -12,13 +12,13 @@ security scanners (`atif-scan`), and post-training pipelines.
 | export one harness's sessions | `funes export ./trajectories --memory <user\|org>/funes-memory --harness pi` |
 | export one repo or date window | `funes export ./trajectories --repo owner/name --since 2026-12-01` |
 | export specific sessions | `funes export ./trajectories --sessions <id> --sessions <id>` |
-| export the local memory (unredacted) | `funes export ./trajectories --memory local` |
+| export the local memory (unredacted) | `funes export ./trajectories` |
 
 ## Redaction and `--memory`
 
-Indexing stores sessions locally as written, credentials included. Exporting from your local memory
-(`--memory local`, omitting `--memory` on an unbound host, or unpushed local sessions on a bound
-host) writes **unredacted** trajectories, like reading the agent's raw session logs on disk.
+Indexing stores sessions locally as written, credentials included. Without `--memory`, `export`
+reads your local memory and writes **unredacted** trajectories, like reading the agent's raw
+session logs on disk. [`funes bind`](add.md) does not change this default.
 
 [`funes push`](push.md) runs a fail-closed TruffleHog gate before anything reaches the Hub. To
 export redacted trajectories, name the published memory explicitly with
@@ -52,8 +52,8 @@ An exported file is rebuilt from what the memory stores, not from the agent's ra
 - **Stored text changes:** text comes back as the memory holds it, with inline base64 `data:`
   payloads elided to `[elided]`, leading and trailing whitespace trimmed, and secrets replaced by
   `[REDACTED:<detector>]` markers in a pushed (or scrubbed) memory.
-- **Held-back blocks:** blocks that the [`funes push`](push.md) secret gate held back (or that
-  `funes scrub` dropped) are absent.
+- **Held-back blocks:** blocks that the [`funes push`](push.md) secret gate held back are absent
+  from a pushed memory. Blocks that `funes scrub` dropped are absent from a scrubbed one.
 - **Excluded thinking:** `reasoning_content` is absent when the memory was indexed with
   `--no-thinking`.
 - **Turns indexed before these columns existed:** older rows lack `cwd`, `model_name`, `is_error`,
