@@ -129,6 +129,15 @@ path = "scripts/backfill_languages.rs"
 [profile.release]
 opt-level = 3
 
+# One codegen unit per dependency. Split into the default 16 units, a crate copies each `#[inline]`
+# function into every unit that calls it. On macOS nearly every Rust function keeps its unwind info
+# in `__eh_frame` (LLVM doesn't put rustc's unwind tables in the compact format), and the copies
+# push that section past the 16 MiB compact unwind can address: ld warns `__eh_frame section too
+# large` and the functions past it lose their unwind hint. Dependencies stay cached, so funes's own
+# rebuilds keep the default. `dist` inherits this.
+[profile.release.package."*"]
+codegen-units = 1
+
 # Distribution profile — what the release workflow publishes. thin LTO gives cross-crate
 # dead-code elimination (funes links the full lance/DataFusion and arrow stacks but
 # exercises a narrow slice of each) and strip drops the symbol table, while fitting a 16 GiB CI
