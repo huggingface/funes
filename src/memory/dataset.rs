@@ -775,12 +775,16 @@ pub async fn build_indexes(ds: &mut Dataset, on_event: impl Fn(IndexBuildEvent))
     refresh_or_build(ds, &FTS, &existing, &fts, &on_event).await?;
     if let Some(ivf_pq) = ivf_pq_params(ds) {
         let result: Result<()> = async {
-            let embedded = ds
-                .count_rows(Some("vector IS NOT NULL".into()))
-                .await
-                .context("counting embedded rows for the vector index")?;
-            if embedded < 256 {
-                return Ok(());
+            // Only a first build needs the count, which reads the vector column: IVF_PQ trains on
+            // 256 vectors, and a built index takes new rows as deltas.
+            if !existing.contains_key(VECTOR.name) {
+                let embedded = ds
+                    .count_rows(Some("vector IS NOT NULL".into()))
+                    .await
+                    .context("counting embedded rows for the vector index")?;
+                if embedded < 256 {
+                    return Ok(());
+                }
             }
             refresh_or_build(ds, &VECTOR, &existing, &ivf_pq, &on_event).await
         }
