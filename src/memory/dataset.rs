@@ -138,6 +138,11 @@ pub async fn scan_rows_with_ids(ds: &Dataset, columns: &[&str], filter: Option<&
 /// rank the shortlist: the codes alone misorder close neighbours.
 const REFINE_FACTOR: u32 = 10;
 
+/// The share of the vector index's partitions a search probes: all of them. Lance's adaptive default
+/// probes a few dozen at first, and misses neighbours once a memory has more partitions than that
+/// (one per 8,192 rows).
+const SEARCH_EFFORT: f64 = 1.0;
+
 /// The `limit` rows nearest to `query` by vector distance, nearest first, each with its row id and
 /// its distance ([`search_scores`]). `filter` is applied before the search, not to its result: a
 /// selective filter would otherwise drop most of a globally-nearest pool and return far fewer than
@@ -153,6 +158,7 @@ pub async fn nearest(
     let mut scan = ds.scan();
     scan.nearest("vector", &query, limit)?;
     scan.refine(REFINE_FACTOR);
+    scan.search_effort(SEARCH_EFFORT)?;
     if let Some(f) = filter {
         scan.prefilter(true);
         scan.filter(f)?;
@@ -1278,6 +1284,40 @@ mod tests {
             .value(0);
         assert_eq!(strs(&batches[0], "turn_uuid").get(0), "turn7");
         assert_eq!(distance, 0.0, "measured on the PQ codes instead of the stored vector");
+    }
+
+    #[tokio::test]
+    async fn nearest_probes_every_partition_of_the_vector_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = table_uri(dir.path());
+        let n = 4096;
+        let mut ds = Dataset::write(reader(embedded(&turns(0, n))), &uri, None)
+            .await
+            .unwrap();
+        // 64 partitions, more than the 38 lance's adaptive default probes first at a limit of 30. With
+        // no quantization, a search that probes them all finds the exact nearest rows.
+        let params = VectorIndexParams::ivf_flat(64, MetricType::L2);
+        ds.create_index(&["vector"], IndexType::Vector, Some(VECTOR_INDEX.into()), &params, true)
+            .await
+            .unwrap();
+
+        let mut rows = vectors(n + 1);
+        let query = rows.pop().unwrap();
+        let mut by_distance: Vec<(f32, usize)> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (v.iter().zip(&query).map(|(a, b)| (a - b) * (a - b)).sum(), i))
+            .collect();
+        by_distance.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let exact: HashSet<String> = by_distance[..30].iter().map(|(_, i)| format!("turn{i}")).collect();
+
+        let batches = nearest(&ds, &query, 30, None, &["turn_uuid"]).await.unwrap();
+        let found = batches
+            .iter()
+            .flat_map(|b| (0..b.num_rows()).map(move |i| strs(b, "turn_uuid").get(i).to_string()))
+            .filter(|id| exact.contains(id))
+            .count();
+        assert_eq!(found, 30, "{found} of the 30 nearest rows found");
     }
 
     #[tokio::test]
