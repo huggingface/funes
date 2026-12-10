@@ -62,21 +62,8 @@ binary comes from, since the checksum sits in the same bucket.
 
 ## Building from source
 
-You need a Rust toolchain and `protoc`. The `lance` build scripts use `protoc` to compile protobuf
-at build time (the finished binary does not need it).
-
-```bash
-sudo apt-get install -y protobuf-compiler   # Debian/Ubuntu
-brew install protobuf                        # macOS
-```
-
-On Windows, you also need the MSVC toolchain (the "Desktop development with C++" workload of Visual
-Studio or of its Build Tools). Install `protoc` from winget's own source: on Windows Server, the
-Microsoft Store source that winget also queries fails with a certificate error.
-
-```powershell
-winget install --source winget Google.Protobuf
-```
+You need a Rust toolchain. On Windows, you also need the MSVC toolchain (the "Desktop development
+with C++" workload of Visual Studio or of its Build Tools).
 
 Then build, and run the tests if you want:
 

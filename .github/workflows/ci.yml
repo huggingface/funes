@@ -57,25 +57,6 @@ jobs:
       - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
         if: runner.os == 'Linux'
 
-      # lance-encoding (via lancedb) compiles protobuf in its build script.
-      - name: Install protoc
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
-
-      - name: Install protoc
-        if: runner.os == 'macOS'
-        run: brew install protobuf
-
-      # No package manager on the runner carries it: the release archive, pinned.
-      - name: Install protoc
-        if: runner.os == 'Windows'
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'protoc.zip'
-          $destination = Join-Path $env:RUNNER_TEMP 'protoc'
-          Invoke-WebRequest 'https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-win64.zip' -OutFile $archive
-          Expand-Archive $archive -DestinationPath $destination
-          "PROTOC=$destination\bin\protoc.exe" >> $env:GITHUB_ENV
-
       # What the Windows runner needs said before anything is built. hf-hub finds its cache from
       # $HOME, which the runner's PowerShell does not set: name it, where the weights below are
       # restored (funes does the same for its own runs). And the linker writes a 300 MB PDB beside
@@ -219,23 +200,9 @@ jobs:
 
       # expect drives `funes add` at a pty, so the tests can answer the prompts that are only
       # asked at a terminal. macOS ships it; Windows has neither, and those tests are Unix's.
-      - name: Install protoc and expect
+      - name: Install expect
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler expect
-
-      - name: Install protoc
-        if: runner.os == 'macOS'
-        run: brew install protobuf
-
-      # No package manager on the runner carries it: the release archive, pinned.
-      - name: Install protoc
-        if: runner.os == 'Windows'
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'protoc.zip'
-          $destination = Join-Path $env:RUNNER_TEMP 'protoc'
-          Invoke-WebRequest 'https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-win64.zip' -OutFile $archive
-          Expand-Archive $archive -DestinationPath $destination
-          "PROTOC=$destination\bin\protoc.exe" >> $env:GITHUB_ENV
+        run: sudo apt-get update && sudo apt-get install -y expect
 
       # What the Windows runner needs said before anything is built. hf-hub finds its cache from
       # $HOME, which the runner's PowerShell does not set: name it, where the weights below are
@@ -334,9 +301,6 @@ jobs:
           shared-key: ci-onnx
 
       - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
-
-      - name: Install protoc
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler
 
       # ONNX model files: the embedder in fastembed's own cache, and the reranker's ONNX export in
       # the HF cache, where funes downloads it. This job only runs on main, so save directly on miss.

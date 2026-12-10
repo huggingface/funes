@@ -37,8 +37,8 @@ jobs:
 
       - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
 
-      - name: Install protoc and expect
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler expect jq
+      - name: Install expect and jq
+        run: sudo apt-get update && sudo apt-get install -y expect jq
 
       - name: Build funes
         run: cargo build --profile ci
