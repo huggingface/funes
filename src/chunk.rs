@@ -221,14 +221,15 @@ pub(crate) fn stitch(a: &str, b: &str) -> String {
     format!("{a}{b}")
 }
 
-/// Group `chunks` into their blocks, keyed by (session, turn, block_idx). Returns, in first-seen
+/// Group `chunks` into their blocks, keyed by (session, seq, turn, block_idx). Returns, in first-seen
 /// block order, the indices into `chunks` for each block, ordered by `split_idx` — so a caller can
-/// [`reconstruct`] each block and map a per-block result back to its rows.
+/// [`reconstruct`] each block and map a per-block result back to its rows. `seq` is in the key
+/// because a turn logged again at a later seq carries the same ids there, and each copy is a block.
 fn group_blocks(chunks: &[Chunk]) -> Vec<Vec<usize>> {
-    let mut order: Vec<(String, String, i64)> = Vec::new();
-    let mut groups: HashMap<(String, String, i64), Vec<usize>> = HashMap::new();
+    let mut order: Vec<(String, i64, String, i64)> = Vec::new();
+    let mut groups: HashMap<(String, i64, String, i64), Vec<usize>> = HashMap::new();
     for (i, c) in chunks.iter().enumerate() {
-        let key = (c.session_id.clone(), c.turn_uuid.clone(), c.block_idx);
+        let key = (c.session_id.clone(), c.seq, c.turn_uuid.clone(), c.block_idx);
         let entry = groups.entry(key.clone()).or_default();
         if entry.is_empty() {
             order.push(key);
@@ -521,6 +522,25 @@ mod tests {
     fn reconstruct_handles_single_and_empty() {
         assert_eq!(reconstruct(&["whole block"]), "whole block");
         assert_eq!(reconstruct(&[]), "");
+    }
+
+    /// A transcript can log a turn again under its `turn_uuid` at a later position. Rows indexed
+    /// before the indexer kept a block once hold both copies, under the same ids.
+    #[test]
+    fn reconstruct_blocks_keeps_a_relogged_turn_apart() {
+        let long: String = (0..600).map(|i| format!("word{i} ")).collect();
+        let first = turn(vec![block("text", &long, None)]);
+        let mut again = turn(vec![block("text", &long, None)]);
+        again.seq += 40;
+        let chunks = chunks_from_turns(&[first, again], true);
+        assert!(chunks.len() > 2, "precondition: the block splits");
+
+        let blocks = reconstruct_blocks(&chunks);
+        assert_eq!(blocks.len(), 2, "one block per copy");
+        for (idxs, text) in &blocks {
+            assert_eq!(text, long.trim());
+            assert!(idxs.iter().all(|&i| chunks[i].seq == chunks[idxs[0]].seq));
+        }
     }
 
     #[test]
