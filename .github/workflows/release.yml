@@ -140,7 +140,7 @@ jobs:
     steps:
       # Everything the bare container lacks: compilers and binutils, git for checkout/rust-cache,
       # perl for the version stamp, curl/ca-certificates for the toolchain installs, wget for
-      # setup-mold, cmake for zstd-sys, zstd for rust-cache compression, protoc used by lance.
+      # setup-mold, cmake for zstd-sys, zstd for rust-cache compression.
       # They come from the Azure mirror the hosted runners use: the image's default,
       # archive.ubuntu.com, is not always reachable from them.
       - name: Install build dependencies
@@ -148,7 +148,7 @@ jobs:
           sed -i -E 's#http://(archive|security)\.ubuntu\.com#http://azure.archive.ubuntu.com#' /etc/apt/sources.list
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y \
-            build-essential git perl curl ca-certificates cmake wget zstd protobuf-compiler
+            build-essential git perl curl ca-certificates cmake wget zstd
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -261,9 +261,6 @@ jobs:
         with:
           key: release-aarch64-apple-darwin-${{ env.PROFILE }}
 
-      - name: Install protoc
-        run: brew install protobuf
-
       - name: Set release version
         if: needs.compute.outputs.version != ''
         env:
@@ -319,16 +316,6 @@ jobs:
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
           key: release-x86_64-pc-windows-msvc-${{ env.PROFILE }}
-
-      # No package manager on the runner carries it: the release archive, pinned.
-      - name: Install protoc
-        shell: pwsh
-        run: |
-          $archive = Join-Path $env:RUNNER_TEMP 'protoc.zip'
-          $destination = Join-Path $env:RUNNER_TEMP 'protoc'
-          Invoke-WebRequest 'https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-win64.zip' -OutFile $archive
-          Expand-Archive $archive -DestinationPath $destination
-          "PROTOC=$destination\bin\protoc.exe" >> $env:GITHUB_ENV
 
       - name: Set release version
         if: needs.compute.outputs.version != ''

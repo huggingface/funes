@@ -53,7 +53,6 @@ that will drift.
 
 ## Working on the repo
 
-Building needs `protoc` (lance compiles protobuf at build time).
 Before calling work done: `cargo fmt && cargo clippy && cargo test` (the integration tests download the embedder/reranker weights on first run). The maintained integrations live in `huggingface/funes-integrations` with their own tests, driven against fake agents; funes's suite knows no agent.
 
 `src/` is one layer per directory — traces, hub, memory, commands, ui, agents, inference — and where

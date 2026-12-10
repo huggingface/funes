@@ -45,14 +45,6 @@ You need:
 
 - **Rust** (the release [rust-toolchain.toml](rust-toolchain.toml) pins, which rustup installs on
   the first `cargo` call)
-- **`protoc`** — `lance`'s build scripts compile protobuf at build time:
-
-  ```bash
-  sudo apt-get install -y protobuf-compiler   # Debian/Ubuntu
-  brew install protobuf                        # macOS
-  winget install Google.Protobuf               # Windows
-  ```
-
 - **[trufflehog](https://github.com/trufflesecurity/trufflehog)** — the pre-publish secret
   gate shells out to it (CI pins v3.95.5). Needed on `PATH` (or via `FUNES_TRUFFLEHOG`) to run
   the secret-scan tests and `funes push`.
