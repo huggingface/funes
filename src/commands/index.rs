@@ -756,6 +756,14 @@ impl Indexer {
         }
     }
 
+    /// Add to `pending` the rows owing a vector in the fragments appended since it was read.
+    async fn read_appended(&self, pending: &mut PendingEmbeddings) -> Result<()> {
+        match &self.ds {
+            Some(ds) => pending.read_appended(ds).await,
+            None => Ok(()),
+        }
+    }
+
     async fn embed_pending(
         &mut self,
         pending: &PendingEmbeddings,
@@ -843,6 +851,8 @@ fn run_summary(
 struct PendingEmbeddings {
     by_tier: BTreeMap<Tier, Vec<(String, Vec<u64>)>>,
     total: usize,
+    /// The memory's [`dataset::fragment_mark`] when last read.
+    read_to: Option<u64>,
 }
 
 /// Embed pending rows in tier order, stopping between fills when `keep_going` declines.
@@ -901,19 +911,31 @@ async fn fill(ds: &mut Dataset, embedder: &mut dyn Embedder, row_ids: &[u64]) ->
 
 async fn pending_embeddings(ds: &Dataset) -> Result<PendingEmbeddings> {
     let mut pending = PendingEmbeddings::default();
-    for batch in dataset::scan_rows_with_ids(ds, &["session_id", "block_type"], Some(dataset::UNEMBEDDED)).await? {
-        let (sessions, block_types) = (dataset::strs(&batch, "session_id"), dataset::strs(&batch, "block_type"));
-        let row_ids = dataset::row_ids(&batch)?;
-        for i in 0..batch.num_rows() {
-            let sessions_of_tier = pending.by_tier.entry(Tier::of_block(block_types.get(i))).or_default();
-            match sessions_of_tier.last_mut() {
-                Some((session, rows)) if session == sessions.get(i) => rows.push(row_ids.get(i)),
-                _ => sessions_of_tier.push((sessions.get(i).to_string(), vec![row_ids.get(i)])),
-            }
-            pending.total += 1;
-        }
-    }
+    pending.read_appended(ds).await?;
     Ok(pending)
+}
+
+impl PendingEmbeddings {
+    /// Add the rows owing a vector in the fragments written since the last read, in every fragment
+    /// on the first. The rows read before stay as they were read, so this matches a full read only
+    /// when the memory has just been appended to since.
+    async fn read_appended(&mut self, ds: &Dataset) -> Result<()> {
+        let columns = ["session_id", "block_type"];
+        for batch in dataset::scan_rows_with_ids_after(ds, self.read_to, &columns, Some(dataset::UNEMBEDDED)).await? {
+            let (sessions, block_types) = (dataset::strs(&batch, "session_id"), dataset::strs(&batch, "block_type"));
+            let row_ids = dataset::row_ids(&batch)?;
+            for i in 0..batch.num_rows() {
+                let sessions_of_tier = self.by_tier.entry(Tier::of_block(block_types.get(i))).or_default();
+                match sessions_of_tier.last_mut() {
+                    Some((session, rows)) if session == sessions.get(i) => rows.push(row_ids.get(i)),
+                    _ => sessions_of_tier.push((sessions.get(i).to_string(), vec![row_ids.get(i)])),
+                }
+                self.total += 1;
+            }
+        }
+        self.read_to = dataset::fragment_mark(ds);
+        Ok(())
+    }
 }
 
 /// Build/update the local index from one or more source roots. All roots share one memory,
@@ -1015,7 +1037,7 @@ async fn run_budgeted(sources: Vec<Box<dyn source::TraceSource>>, no_thinking: b
     while done < owed.len() {
         done += idx.write_units(&owed[done..], done, owed.len()).await?;
         if done == owed.len() {
-            pending = idx.pending_embeddings().await?;
+            idx.read_appended(&mut pending).await?;
         }
         if capped && start.elapsed() >= budget && (done < owed.len() || pending.total > 0) {
             if !go_on(
@@ -1313,33 +1335,35 @@ mod tests {
         }
     }
 
+    fn unembedded_chunk(kind: &str, i: usize, session: &str) -> chunk::Chunk {
+        chunk::Chunk {
+            id: format!("{kind}-{i}"),
+            text: format!("narwhal {kind} passage {i}"),
+            session_id: session.to_string(),
+            workdir: String::new(),
+            turn_uuid: format!("{kind}-{i}"),
+            parent_uuid: None,
+            seq: i as i64,
+            ts: "2026-01-01T00:00:00Z".into(),
+            role: "assistant".into(),
+            block_type: kind.into(),
+            tool_name: None,
+            source_path: String::new(),
+            block_idx: 0,
+            split_idx: 0,
+            harness: "test".into(),
+            repo: String::new(),
+            tool_use_id: None,
+            model: None,
+            is_error: None,
+            cwd: None,
+        }
+    }
+
     async fn unembedded_memory(path: &Path, tiers: &[(&str, usize)]) -> Dataset {
         let chunks: Vec<chunk::Chunk> = tiers
             .iter()
-            .flat_map(|&(kind, count)| {
-                (0..count).map(move |i| chunk::Chunk {
-                    id: format!("{kind}-{i}"),
-                    text: format!("narwhal {kind} passage {i}"),
-                    session_id: format!("session-{i}"),
-                    workdir: String::new(),
-                    turn_uuid: format!("{kind}-{i}"),
-                    parent_uuid: None,
-                    seq: i as i64,
-                    ts: "2026-01-01T00:00:00Z".into(),
-                    role: "assistant".into(),
-                    block_type: kind.into(),
-                    tool_name: None,
-                    source_path: String::new(),
-                    block_idx: 0,
-                    split_idx: 0,
-                    harness: "test".into(),
-                    repo: String::new(),
-                    tool_use_id: None,
-                    model: None,
-                    is_error: None,
-                    cwd: None,
-                })
-            })
+            .flat_map(|&(kind, count)| (0..count).map(move |i| unembedded_chunk(kind, i, &format!("session-{i}"))))
             .collect();
         dataset::create(
             path.to_str().unwrap(),
@@ -1361,6 +1385,33 @@ mod tests {
         let recorded = dataset::languages(&ds).unwrap();
         assert_eq!(recorded.rows, 3);
         assert_eq!(recorded, dataset::scan_languages(&ds).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn reading_the_appended_fragments_lists_what_a_full_read_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ds = unembedded_memory(dir.path(), &[("text", 2), ("tool_use", 1)]).await;
+        let mut pending = pending_embeddings(&ds).await.unwrap();
+
+        // One new row continues the last session pending in its tier, the other opens a tier.
+        let appended = [
+            unembedded_chunk("text", 2, "session-1"),
+            unembedded_chunk("tool_result", 0, "session-2"),
+        ];
+        dataset::append(&mut ds, build_batch(model::ENGLISH, &appended, None).unwrap())
+            .await
+            .unwrap();
+        pending.read_appended(&ds).await.unwrap();
+
+        let full = pending_embeddings(&ds).await.unwrap();
+        assert_eq!((pending.total, &pending.by_tier), (full.total, &full.by_tier));
+        assert_eq!(
+            pending.by_tier[&Tier::Text][1].1.len(),
+            2,
+            "session-1 holds both its text rows"
+        );
+        pending.read_appended(&ds).await.unwrap();
+        assert_eq!(pending.total, 5, "a read with nothing appended adds nothing");
     }
 
     #[tokio::test]

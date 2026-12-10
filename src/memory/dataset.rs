@@ -28,6 +28,7 @@ use lance::dataset::{
 };
 use lance::index::vector::VectorIndexParams;
 use lance::index::{DatasetIndexExt, DatasetIndexInternalExt};
+use lance::table::format::Fragment;
 use lance_index::optimize::OptimizeOptions;
 use lance_index::scalar::inverted::SCORE_COL;
 use lance_index::scalar::{FullTextSearchQuery, InvertedIndexParams};
@@ -125,13 +126,43 @@ pub async fn scan_rows(
 /// [`scan_rows`], every row with its Lance row id ([`row_ids`]), the handle [`take_rows`] and
 /// [`fill_vectors`] take.
 pub async fn scan_rows_with_ids(ds: &Dataset, columns: &[&str], filter: Option<&str>) -> Result<Vec<RecordBatch>> {
+    scan_rows_with_ids_after(ds, None, columns, filter).await
+}
+
+/// [`scan_rows_with_ids`] over the fragments past `mark` ([`fragment_mark`]) alone, over every
+/// fragment for `None`.
+pub async fn scan_rows_with_ids_after(
+    ds: &Dataset,
+    mark: Option<u64>,
+    columns: &[&str],
+    filter: Option<&str>,
+) -> Result<Vec<RecordBatch>> {
     let mut scan = ds.scan();
+    if let Some(mark) = mark {
+        let fragments: Vec<Fragment> = ds
+            .manifest()
+            .fragments
+            .iter()
+            .filter(|f| f.id > mark)
+            .cloned()
+            .collect();
+        if fragments.is_empty() {
+            return Ok(Vec::new());
+        }
+        scan.with_fragments(fragments);
+    }
     scan.project(columns)?;
     scan.with_row_id();
     if let Some(f) = filter {
         scan.filter(f)?;
     }
     collect(scan).await
+}
+
+/// The highest fragment id the memory has used, `None` before its first fragment. Ids only grow, so
+/// the fragments written since are the ones past it.
+pub fn fragment_mark(ds: &Dataset) -> Option<u64> {
+    ds.manifest().max_fragment_id()
 }
 
 /// The vector index's PQ codes shortlist this many times the rows asked for, and the stored vectors
