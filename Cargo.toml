@@ -10,14 +10,14 @@ repository = "https://github.com/huggingface/funes"
 # The `onnx` backend (feature below): embeddings + rerank on the ONNX Runtime. Off by default —
 # ort ships prebuilt against glibc 2.38, above the glibc 2.35 floor releases target (Ubuntu 22.04).
 fastembed = { version = "5", optional = true }
-arrow-array = "58"               # RecordBatch types (must match lance's arrow version)
-arrow-schema = "58"              # Schema/Field/DataType for building batches
-arrow-select = "58"              # filter_record_batch: drop secret-bearing rows before a push
+arrow-array = "59"               # RecordBatch types (must match lance's arrow version)
+arrow-schema = "59"              # Schema/Field/DataType for building batches
+arrow-select = "59"              # filter_record_batch: drop secret-bearing rows before a push
 # huggingface = hf:// reads/writes (Xet-cached).
-lance = { version = "=13.0.0", default-features = false, features = ["huggingface"] }  # Dataset open/scan/append + create_index, local and over hf://
-lance-io = { version = "=13.0.0", default-features = false, features = ["huggingface"] }  # hf:// object store + WrappingObjectStore
-lance-index = "=13.0.0"          # FTS/IVF index params + FullTextSearchQuery
-lance-linalg = "=13.0.0"         # MetricType for the IVF_PQ index
+lance = { version = "=15.0.0", default-features = false, features = ["huggingface"] }  # Dataset open/scan/append + create_index, local and over hf://
+lance-io = { version = "=15.0.0", default-features = false, features = ["huggingface"] }  # hf:// object store + WrappingObjectStore
+lance-index = "=15.0.0"          # FTS/IVF index params + FullTextSearchQuery
+lance-linalg = "=15.0.0"         # MetricType for the IVF_PQ index
 object_store = "=0.14.2"         # the ObjectStore trait the capture wrapper implements (matches lance-io)
 async-trait = "0.1"              # for the ObjectStore impl in src/memory/capture_store.rs
 bytes = "1"                      # captured write payloads
