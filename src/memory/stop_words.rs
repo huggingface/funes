@@ -1,7 +1,6 @@
 //! The stop words funes names in its text indexes, one list per embedding model: the words lance 13
-//! removes by default. An edit to a list reaches a memory only when its text index is next built
-//! whole: lance stores the list with the index, and
-//! [`fts_needs_rebuild`](super::dataset::fts_needs_rebuild) keeps an index that names one.
+//! removes by default. lance stores the list with each index, so an edit reaches only the indexes built
+//! whole after it.
 //!
 //! [`ENGLISH`] is NLTK's list, from the `stop-words` crate 0.10.0 (MIT or Apache-2.0).
 //! [`MULTILINGUAL`] is lance-tokenizer 13's `StopWordFilter::all()`: nine of its 21 languages come

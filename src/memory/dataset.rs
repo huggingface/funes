@@ -142,9 +142,7 @@ pub async fn scan_rows_with_ids(ds: &Dataset, columns: &[&str], filter: Option<&
 /// rank the shortlist: the codes alone misorder close neighbours.
 const REFINE_FACTOR: u32 = 10;
 
-/// The share of the vector index's partitions a search probes: all of them. Lance's adaptive default
-/// probes a few dozen at first, and misses neighbours once a memory has more partitions than that
-/// (one per 8,192 rows).
+/// The share of the vector index's partitions a search probes: all of them to avoid misses in large memories.
 const SEARCH_EFFORT: f64 = 1.0;
 
 /// The `limit` rows nearest to `query` by vector distance, nearest first, each with its row id and
@@ -657,14 +655,9 @@ pub(crate) const VECTOR_INDEX: &str = "vector_idx";
 #[derive(Debug)]
 pub enum IndexBuildEvent {
     Building(&'static str),
-    /// The index doesn't record its stop words: a segment leaves them to lance, or its params can't
-    /// be read. It is built whole next.
     Retokenizing(&'static str),
     MergingFragments(usize),
-    MergingDeltas {
-        index: String,
-        deltas: usize,
-    },
+    MergingDeltas { index: String, deltas: usize },
     VectorIndexFailed(anyhow::Error),
 }
 
@@ -744,28 +737,27 @@ pub async fn scan_languages(ds: &Dataset) -> Result<Languages> {
     })
 }
 
-/// The text index params of a memory embedded with `model`. Each model names its [`stop_words`], as
-/// lance's own lists change between lance versions. The simple analyzer splits text only on spaces and
-/// punctuation, so a Chinese clause is one token, where ICU splits it into words.
+/// The text index params of a memory embedded with `model`.
 fn fts_params(model: EmbeddingModel) -> InvertedIndexParams {
     let (analyzer, stop_words) = match model {
         EmbeddingModel::BgeSmallEn => ("simple", stop_words::ENGLISH),
+        // "simple" splits only on spaces and punctuation, so a Chinese clause would be one token.
         EmbeddingModel::MultilingualE5Small => ("icu", stop_words::MULTILINGUAL),
     };
     InvertedIndexParams::default()
         .base_tokenizer(analyzer.to_string())
+        // lance's own lists change between versions.
         .custom_stop_words(Some(stop_words.iter().map(|word| word.to_string()).collect()))
 }
 
-/// Build or refresh the required text index and optional vector index. A text index that
-/// [`fts_needs_rebuild`] flags is built whole instead.
+/// Build or refresh the required text index and optional vector index.
 /// Fewer than 256 non-null vectors cannot train IVF_PQ and use brute-force search.
 pub async fn build_indexes(ds: &mut Dataset, on_event: impl Fn(IndexBuildEvent)) -> Result<()> {
     let mut existing = sub_index_counts(ds).await?;
     let fts = fts_params(embedding_model(ds)?);
     if existing.contains_key(FTS_INDEX) && fts_needs_rebuild(ds).await? {
         on_event(IndexBuildEvent::Retokenizing(FTS.label));
-        existing.remove(FTS_INDEX);
+        existing.remove(FTS_INDEX); // so it is built whole
     }
     refresh_or_build(ds, &FTS, &existing, &fts, &on_event).await?;
     if let Some(ivf_pq) = ivf_pq_params(ds) {
@@ -849,17 +841,15 @@ pub(crate) async fn fts_needs_refresh(ds: &Dataset) -> Result<bool> {
         .is_empty())
 }
 
-/// Whether the text index must be built whole: a segment leaves its stop words to lance, as an older
-/// funes built it, or a segment's params can't be read. lance's own lists change between lance versions
-/// and a segment doesn't record which one tokenized its rows, so a query may keep words its rows
-/// dropped. An index whose segments all name their stop words is kept, even when they are not funes's:
-/// lance tokenizes its rows and its queries with them alike, and a newer funes may have built it.
+/// Whether the text index must be built whole.
 pub(crate) async fn fts_needs_rebuild(ds: &Dataset) -> Result<bool> {
     let indices = ds.load_indices().await.context("listing the indexes")?;
     for segment in indices.iter().filter(|i| i.name == FTS_INDEX) {
+        // A segment that leaves its stop words to lance doesn't record which list tokenized its rows.
         let named = stored_fts_params(ds, segment)
             .await
             .is_ok_and(|stored| names_stop_words(&stored));
+        // Any named list will do: two funes versions sharing a memory would rebuild it in turn.
         if !named {
             return Ok(true);
         }
@@ -872,10 +862,10 @@ fn names_stop_words(params: &InvertedIndexParams) -> bool {
     !params.same_tokenization(&params.clone().custom_stop_words(None))
 }
 
-/// The params lance stored with a text index segment, read from its metadata file alone: opening the
-/// segment would also load the token dictionary of every partition.
+/// The params lance stored with a text index segment.
 async fn stored_fts_params(ds: &Dataset, segment: &IndexMetadata) -> Result<InvertedIndexParams> {
     let store = LanceIndexStore::from_dataset_for_existing(ds, segment).await?;
+    // Opening the segment would also load the token dictionary of every partition.
     let metadata = store.open_index_file(METADATA_FILE).await?;
     let params = metadata
         .schema()
@@ -1354,8 +1344,7 @@ mod tests {
         let mut ds = Dataset::write(reader(embedded(&turns(0, n))), &uri, None)
             .await
             .unwrap();
-        // 64 partitions, more than the 38 lance's adaptive default probes first at a limit of 30. With
-        // no quantization, a search that probes them all finds the exact nearest rows.
+        // More partitions than the 38 lance's adaptive default probes first at a limit of 30.
         let params = VectorIndexParams::ivf_flat(64, MetricType::L2);
         ds.create_index(&["vector"], IndexType::Vector, Some(VECTOR_INDEX.into()), &params, true)
             .await
@@ -1377,6 +1366,7 @@ mod tests {
             .flat_map(|b| (0..b.num_rows()).map(move |i| strs(b, "turn_uuid").get(i).to_string()))
             .filter(|id| exact.contains(id))
             .count();
+        // With no quantization, probing every partition finds the exact nearest rows.
         assert_eq!(found, 30, "{found} of the 30 nearest rows found");
     }
 
@@ -1658,7 +1648,7 @@ mod tests {
                 .map(|i| i.uuid)
                 .collect();
             assert_eq!(segments.len(), 2, "{}: a base and a delta", model.id());
-            // The params JSON each segment stores, which every lance version reads back.
+            // lance keeps the list private: it is read from the params' JSON.
             let pinned = serde_json::json!(named);
             for uuid in segments {
                 let index = ds
@@ -1676,8 +1666,7 @@ mod tests {
         }
     }
 
-    /// The text index params of a funes that left the stop words to lance. lance 15's own lists don't
-    /// hold "not".
+    /// The text index params of a funes that left the stop words to lance.
     fn older_fts_params(model: EmbeddingModel) -> InvertedIndexParams {
         match model {
             EmbeddingModel::BgeSmallEn => InvertedIndexParams::default(),
@@ -1734,17 +1723,16 @@ mod tests {
     }
 
     /// Commit a text index delta over fragment 1 of `ds`, built with `params` whatever the index's.
-    /// lance hands out no name an index holds, so the delta is built under another and committed under
-    /// the index's.
     async fn add_text_delta(mut ds: Dataset, params: &InvertedIndexParams) -> Dataset {
         let mut segment = ds
             .create_index_builder(&["text"], IndexType::Inverted, params)
+            // lance refuses a name an index holds, so the delta is renamed before its commit.
             .name("delta".into())
             .fragments(vec![1])
             .execute_uncommitted()
             .await
             .unwrap();
-        // A build over chosen fragments writes its metadata in parts, which this merges.
+        // A build over chosen fragments writes its metadata in parts.
         ds.merge_index_metadata(
             &segment.uuid,
             IndexType::Inverted,
@@ -1797,7 +1785,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_text_index_that_names_other_stop_words_is_kept() {
-        // A list that drops "this" and keeps "not", as a newer funes may name.
+        // A list a newer funes may name.
         let other = InvertedIndexParams::default().custom_stop_words(Some(vec!["this".into()]));
         let chunks = negated(2);
         let dir = tempfile::tempdir().unwrap();
@@ -1820,7 +1808,7 @@ mod tests {
         .unwrap();
         assert_eq!(sub_index_counts(&ds).await.unwrap()[FTS_INDEX], 2, "a base and a delta");
         assert!(!fts_needs_rebuild(&ds).await.unwrap());
-        // The delta keeps the index's list, not funes's, which drops "not".
+        // The delta tokenizes with the index's list, where funes's would drop "not".
         for (query, hits) in [("not", 2), ("this", 0)] {
             assert_eq!(text_hits(&ds, query).await, hits, "{query}");
         }
@@ -2079,8 +2067,7 @@ mod tests {
             build_indexes(&mut ds, |_| {}).await.unwrap();
         }
         assert_eq!(sub_index_counts(&ds).await.unwrap()[FTS_INDEX], 1 + MERGE_DELTAS);
-        // The next refresh merges the deltas, so it has to read this broken one. Its params stay
-        // readable, so the refresh is what finds it broken.
+        // The next refresh merges the deltas, so it has to read this broken one.
         let indices = ds.load_indices().await.unwrap();
         let delta = indices
             .iter()
@@ -2090,6 +2077,7 @@ mod tests {
         let delta_dir = std::path::Path::new(&uri).join("_indices").join(delta.to_string());
         for file in std::fs::read_dir(&delta_dir).unwrap() {
             let file = file.unwrap();
+            // Its params stay readable, so the refresh is what finds it broken.
             if file.file_name() != METADATA_FILE {
                 std::fs::write(file.path(), b"corrupt").unwrap();
             }

@@ -1023,8 +1023,7 @@ mod tests {
     }
 
     /// A Hub at `hub/` holding an indexed row and three pushed ones, and a frozen copy of it at
-    /// `snap/`, as a pinned revision reads it. Returns the store, the dataset and its version. The
-    /// text index is built with `fts`, or as funes builds it.
+    /// `snap/`, as a pinned revision reads it. Returns the store, the dataset and its version.
     async fn hub_and_snapshot(
         authority: &str,
         fts: Option<&InvertedIndexParams>,
@@ -1146,7 +1145,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_compaction_rebuilds_a_text_index_that_leaves_its_stop_words_to_lance_onto_a_push() {
-        // lance's default params, as a funes that left the stop words to lance built the index.
+        // As a funes that left the stop words to lance built the index.
         let older = InvertedIndexParams::default();
         let (store, ds, read) = hub_and_snapshot("retokenize", Some(&older)).await;
         assert!(dataset::fts_needs_rebuild(&ds).await.unwrap());
