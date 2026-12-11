@@ -734,10 +734,28 @@ pub async fn scan_languages(ds: &Dataset) -> Result<Languages> {
     })
 }
 
+/// NLTK's English stop words: the list lance 13 removes from English text by default. lance 15's default
+/// keeps 49 of them, negations and contraction pieces such as "not" and "t".
+const ENGLISH_STOP_WORDS: &str = "\
+    a about above after again against ain all am an and any are aren aren't as at be because been before \
+    being below between both but by can couldn couldn't d did didn didn't do does doesn doesn't doing don \
+    don't down during each few for from further had hadn hadn't has hasn hasn't have haven haven't having \
+    he he'd he'll her here hers herself he's him himself his how i i'd if i'll i'm in into is isn isn't it \
+    it'd it'll it's its itself i've just ll m ma me mightn mightn't more most mustn mustn't my myself needn \
+    needn't no nor not now o of off on once only or other our ours ourselves out over own re s same shan \
+    shan't she she'd she'll she's should shouldn shouldn't should've so some such t than that that'll the \
+    their theirs them themselves then there these they they'd they'll they're they've this those through to \
+    too under until up ve very was wasn wasn't we we'd we'll we're were weren weren't we've what when where \
+    which while who whom why will with won won't wouldn wouldn't y you you'd you'll your you're yours \
+    yourself yourselves you've";
+
+/// English memories name their stop words. lance's default list changes between lance versions, while a
+/// list given here is stored with the index, and lance tokenizes every later refresh and query with it.
 /// The default analyzer splits text only on spaces and punctuation, so a Chinese clause is one token.
 fn fts_params(model: EmbeddingModel) -> InvertedIndexParams {
     match model {
-        EmbeddingModel::BgeSmallEn => InvertedIndexParams::default(),
+        EmbeddingModel::BgeSmallEn => InvertedIndexParams::default()
+            .custom_stop_words(Some(ENGLISH_STOP_WORDS.split_whitespace().map(String::from).collect())),
         EmbeddingModel::MultilingualE5Small => InvertedIndexParams::default().base_tokenizer("icu".to_string()),
     }
 }
@@ -1119,6 +1137,8 @@ mod tests {
     use crate::traces::{Block, Turn, FORMAT_VERSION};
     use arrow_array::RecordBatchIterator;
     use lance::dataset::WriteParams;
+    use lance_index::metrics::NoOpMetricsCollector;
+    use lance_index::scalar::inverted::InvertedIndex;
     use lance_index::scalar::FullTextSearchQuery;
     use std::cell::RefCell;
 
@@ -1547,6 +1567,57 @@ mod tests {
             fts.full_text_search(FullTextSearchQuery::new("向量".to_string()))
                 .unwrap();
             assert_eq!(!turn_uuids(fts).await.is_empty(), found, "{}", model.id());
+        }
+    }
+
+    #[tokio::test]
+    async fn an_english_memory_drops_nltk_stop_words_in_every_segment() {
+        let mut negated = turns(0, 2);
+        for turn in &mut negated {
+            turn.blocks[0].text = "this does not parse".into();
+        }
+        let chunks = chunk::chunks_from_turns(&negated, true);
+        let dir = tempfile::tempdir().unwrap();
+        let first = build_batch(model::ENGLISH, &chunks[..1], None).unwrap();
+        let mut ds = create(&table_uri(dir.path()), first).await.unwrap();
+        build_indexes(&mut ds, |_| {}).await.unwrap();
+        append(&mut ds, build_batch(model::ENGLISH, &chunks[1..], None).unwrap())
+            .await
+            .unwrap();
+        build_indexes(&mut ds, |event| {
+            if let IndexBuildEvent::Building(phase) = event {
+                panic!("built {phase} whole instead of refreshing it");
+            }
+        })
+        .await
+        .unwrap();
+
+        let segments: Vec<_> = ds
+            .load_indices()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|i| i.name == FTS_INDEX)
+            .map(|i| i.uuid)
+            .collect();
+        assert_eq!(segments.len(), 2, "a base and a delta");
+        // The params JSON each segment stores, which every lance version reads back.
+        let pinned = serde_json::json!(ENGLISH_STOP_WORDS.split_whitespace().collect::<Vec<_>>());
+        for uuid in segments {
+            let index = ds
+                .open_scalar_index("text", &uuid, &NoOpMetricsCollector)
+                .await
+                .unwrap();
+            let params = index.as_any().downcast_ref::<InvertedIndex>().unwrap().params();
+            let stored = serde_json::to_value(params).unwrap();
+            assert_eq!(stored["custom_stop_words"], pinned, "segment {uuid}");
+        }
+        // lance 15's own English list keeps "not".
+        for (query, hits) in [("not", 0), ("parse", 2)] {
+            let mut fts = ds.scan();
+            fts.full_text_search(FullTextSearchQuery::new(query.to_string()))
+                .unwrap();
+            assert_eq!(turn_uuids(fts).await.len(), hits, "{query}");
         }
     }
 
