@@ -145,7 +145,7 @@ async fn an_empty_index_run_rebuilds_a_text_index_that_leaves_its_stop_words_to_
     let row = memory_row(ROW_ID, 0, true);
     let reader = RecordBatchIterator::new([Ok(row.clone())], row.schema());
     let mut before = Dataset::write(reader, &uri, None).await.unwrap();
-    // lance's default params, as a funes that left the stop words to lance built the index.
+    // As a funes that left the stop words to lance built the index.
     let older = InvertedIndexParams::default();
     before
         .create_index(&["text"], IndexType::Inverted, Some("text_idx".into()), &older, true)
