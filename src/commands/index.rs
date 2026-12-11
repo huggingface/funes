@@ -774,11 +774,12 @@ impl Indexer {
     async fn finalize(mut self) -> Result<()> {
         if let Some(d) = &mut self.ds {
             record_languages(d, self.languages.as_ref()).await?;
-            // Retry incomplete FTS coverage, and compact a fragmented memory, even when no rows or
-            // vectors were written.
+            // Retry incomplete FTS coverage, rebuild a text index that doesn't record its stop
+            // words, and compact a fragmented memory, even when no rows or vectors were written.
             if self.n_chunks > 0
                 || self.n_embedded > 0
                 || dataset::fts_needs_refresh(d).await?
+                || dataset::fts_needs_rebuild(d).await?
                 || dataset::fragments_to_compact(d).await? > 0
             {
                 compact::compact_local(d).await?;

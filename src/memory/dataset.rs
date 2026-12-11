@@ -20,6 +20,7 @@ use arrow_select::filter::filter_record_batch;
 use chrono::{DateTime, Utc};
 use futures::TryStreamExt;
 use lance::dataset::builder::DatasetBuilder;
+use lance::dataset::index::LanceIndexStoreExt;
 use lance::dataset::optimize::{compact_files, plan_compaction, CompactionOptions};
 use lance::dataset::scanner::Scanner;
 use lance::dataset::{
@@ -28,9 +29,11 @@ use lance::dataset::{
 };
 use lance::index::vector::VectorIndexParams;
 use lance::index::{DatasetIndexExt, DatasetIndexInternalExt};
+use lance::table::format::IndexMetadata;
 use lance_index::optimize::OptimizeOptions;
-use lance_index::scalar::inverted::SCORE_COL;
-use lance_index::scalar::{FullTextSearchQuery, InvertedIndexParams};
+use lance_index::scalar::inverted::{METADATA_FILE, SCORE_COL};
+use lance_index::scalar::lance_format::LanceIndexStore;
+use lance_index::scalar::{FullTextSearchQuery, IndexStore, InvertedIndexParams};
 use lance_index::vector::ivf::IvfBuildParams;
 use lance_index::vector::pq::PQBuildParams;
 use lance_index::vector::DIST_COL;
@@ -653,8 +656,14 @@ pub(crate) const VECTOR_INDEX: &str = "vector_idx";
 #[derive(Debug)]
 pub enum IndexBuildEvent {
     Building(&'static str),
+    /// The index doesn't record its stop words: a segment leaves them to lance while funes names
+    /// them, or its params can't be read. It is built whole next.
+    Retokenizing(&'static str),
     MergingFragments(usize),
-    MergingDeltas { index: String, deltas: usize },
+    MergingDeltas {
+        index: String,
+        deltas: usize,
+    },
     VectorIndexFailed(anyhow::Error),
 }
 
@@ -735,7 +744,9 @@ pub async fn scan_languages(ds: &Dataset) -> Result<Languages> {
 }
 
 /// NLTK's English stop words: the list lance 13 removes from English text by default. lance 15's default
-/// keeps 49 of them, negations and contraction pieces such as "not" and "t".
+/// keeps 49 of them, negations and contraction pieces such as "not" and "t". An edit to it reaches a
+/// memory's text index only when that index is next built whole: [`fts_needs_rebuild`] keeps an index
+/// that names its stop words.
 const ENGLISH_STOP_WORDS: &str = "\
     a about above after again against ain all am an and any are aren aren't as at be because been before \
     being below between both but by can couldn couldn't d did didn didn't do does doesn doesn't doing don \
@@ -760,11 +771,16 @@ fn fts_params(model: EmbeddingModel) -> InvertedIndexParams {
     }
 }
 
-/// Build or refresh the required text index and optional vector index.
+/// Build or refresh the required text index and optional vector index. A text index that
+/// [`fts_needs_rebuild`] flags is built whole instead.
 /// Fewer than 256 non-null vectors cannot train IVF_PQ and use brute-force search.
 pub async fn build_indexes(ds: &mut Dataset, on_event: impl Fn(IndexBuildEvent)) -> Result<()> {
-    let existing = sub_index_counts(ds).await?;
+    let mut existing = sub_index_counts(ds).await?;
     let fts = fts_params(embedding_model(ds)?);
+    if existing.contains_key(FTS_INDEX) && fts_needs_rebuild(ds).await? {
+        on_event(IndexBuildEvent::Retokenizing(FTS.label));
+        existing.remove(FTS_INDEX);
+    }
     refresh_or_build(ds, &FTS, &existing, &fts, &on_event).await?;
     if let Some(ivf_pq) = ivf_pq_params(ds) {
         let result: Result<()> = async {
@@ -845,6 +861,44 @@ pub(crate) async fn fts_needs_refresh(ds: &Dataset) -> Result<bool> {
         .await
         .context("checking text search index coverage")?
         .is_empty())
+}
+
+/// Whether the text index must be built whole: a segment leaves its stop words to lance while
+/// [`fts_params`] names them, as an older funes built it, or a segment's params can't be read. lance's
+/// own list changes between lance versions and a segment doesn't record which one tokenized its rows,
+/// so a query may keep words its rows dropped. An index whose segments all name their stop words is
+/// kept, even when they are not funes's: lance tokenizes its rows and its queries with them alike, and
+/// a newer funes may have built it.
+pub(crate) async fn fts_needs_rebuild(ds: &Dataset) -> Result<bool> {
+    let funes_names = names_stop_words(&fts_params(embedding_model(ds)?));
+    let indices = ds.load_indices().await.context("listing the indexes")?;
+    for segment in indices.iter().filter(|i| i.name == FTS_INDEX) {
+        let kept = stored_fts_params(ds, segment)
+            .await
+            .is_ok_and(|stored| names_stop_words(&stored) || !funes_names);
+        if !kept {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `params` name their stop words, rather than leave them to lance's list for their language.
+fn names_stop_words(params: &InvertedIndexParams) -> bool {
+    !params.same_tokenization(&params.clone().custom_stop_words(None))
+}
+
+/// The params lance stored with a text index segment, read from its metadata file alone: opening the
+/// segment would also load the token dictionary of every partition.
+async fn stored_fts_params(ds: &Dataset, segment: &IndexMetadata) -> Result<InvertedIndexParams> {
+    let store = LanceIndexStore::from_dataset_for_existing(ds, segment).await?;
+    let metadata = store.open_index_file(METADATA_FILE).await?;
+    let params = metadata
+        .schema()
+        .metadata
+        .get("params")
+        .context("a text index segment without its params")?;
+    Ok(serde_json::from_str(params)?)
 }
 
 /// Fold an index's delta sub-indexes back into one once this many pile up. Queries fan out across
@@ -1136,8 +1190,10 @@ mod tests {
     }
     use crate::traces::{Block, Turn, FORMAT_VERSION};
     use arrow_array::RecordBatchIterator;
-    use lance::dataset::WriteParams;
+    use lance::dataset::transaction::{Operation, Transaction};
+    use lance::dataset::{CommitBuilder, WriteParams};
     use lance_index::metrics::NoOpMetricsCollector;
+    use lance_index::progress::NoopIndexBuildProgress;
     use lance_index::scalar::inverted::InvertedIndex;
     use lance_index::scalar::FullTextSearchQuery;
     use std::cell::RefCell;
@@ -1570,13 +1626,26 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn an_english_memory_drops_nltk_stop_words_in_every_segment() {
-        let mut negated = turns(0, 2);
+    /// `n` chunks, one per turn, each saying "this does not parse".
+    fn negated(n: usize) -> Vec<Chunk> {
+        let mut negated = turns(0, n);
         for turn in &mut negated {
             turn.blocks[0].text = "this does not parse".into();
         }
-        let chunks = chunk::chunks_from_turns(&negated, true);
+        chunk::chunks_from_turns(&negated, true)
+    }
+
+    /// How many rows a full-text search for `query` finds.
+    async fn text_hits(ds: &Dataset, query: &str) -> usize {
+        let mut fts = ds.scan();
+        fts.full_text_search(FullTextSearchQuery::new(query.to_string()))
+            .unwrap();
+        turn_uuids(fts).await.len()
+    }
+
+    #[tokio::test]
+    async fn an_english_memory_drops_nltk_stop_words_in_every_segment() {
+        let chunks = negated(2);
         let dir = tempfile::tempdir().unwrap();
         let first = build_batch(model::ENGLISH, &chunks[..1], None).unwrap();
         let mut ds = create(&table_uri(dir.path()), first).await.unwrap();
@@ -1614,11 +1683,202 @@ mod tests {
         }
         // lance 15's own English list keeps "not".
         for (query, hits) in [("not", 0), ("parse", 2)] {
-            let mut fts = ds.scan();
-            fts.full_text_search(FullTextSearchQuery::new(query.to_string()))
-                .unwrap();
-            assert_eq!(turn_uuids(fts).await.len(), hits, "{query}");
+            assert_eq!(text_hits(&ds, query).await, hits, "{query}");
         }
+    }
+
+    /// The text index params of a funes that left the stop words to lance: lance 15's English list
+    /// keeps "not".
+    fn older_fts_params() -> InvertedIndexParams {
+        InvertedIndexParams::default()
+    }
+
+    #[tokio::test]
+    async fn build_indexes_rebuilds_a_text_index_that_leaves_its_stop_words_to_lance() {
+        let chunks = negated(2);
+        let dir = tempfile::tempdir().unwrap();
+        let first = build_batch(model::ENGLISH, &chunks[..1], None).unwrap();
+        let mut ds = create(&table_uri(dir.path()), first).await.unwrap();
+        ds.create_index(
+            &["text"],
+            IndexType::Inverted,
+            Some(FTS_INDEX.into()),
+            &older_fts_params(),
+            true,
+        )
+        .await
+        .unwrap();
+        append(&mut ds, build_batch(model::ENGLISH, &chunks[1..], None).unwrap())
+            .await
+            .unwrap();
+        optimize_index(&mut ds, FTS_INDEX, 1, |_| {}).await.unwrap();
+        assert_eq!(sub_index_counts(&ds).await.unwrap()[FTS_INDEX], 2, "a base and a delta");
+        assert_eq!(text_hits(&ds, "not").await, 2);
+        assert!(fts_needs_rebuild(&ds).await.unwrap());
+
+        let events = RefCell::new(Vec::new());
+        build_indexes(&mut ds, |event| events.borrow_mut().push(event))
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                events.borrow().as_slice(),
+                [
+                    IndexBuildEvent::Retokenizing("text search index"),
+                    IndexBuildEvent::Building("text search index")
+                ]
+            ),
+            "{:?}",
+            events.borrow()
+        );
+        assert_eq!(sub_index_counts(&ds).await.unwrap()[FTS_INDEX], 1, "built whole");
+        assert!(!fts_needs_rebuild(&ds).await.unwrap());
+        for (query, hits) in [("not", 0), ("parse", 2)] {
+            assert_eq!(text_hits(&ds, query).await, hits, "{query}");
+        }
+    }
+
+    /// Commit a text index delta over fragment 1 of `ds`, built with `params` whatever the index's.
+    /// lance hands out no name an index holds, so the delta is built under another and committed under
+    /// the index's.
+    async fn add_text_delta(mut ds: Dataset, params: &InvertedIndexParams) -> Dataset {
+        let mut segment = ds
+            .create_index_builder(&["text"], IndexType::Inverted, params)
+            .name("delta".into())
+            .fragments(vec![1])
+            .execute_uncommitted()
+            .await
+            .unwrap();
+        // A build over chosen fragments writes its metadata in parts, which this merges.
+        ds.merge_index_metadata(
+            &segment.uuid,
+            IndexType::Inverted,
+            None,
+            Arc::new(NoopIndexBuildProgress),
+        )
+        .await
+        .unwrap();
+        segment.name = FTS_INDEX.into();
+        let added = Operation::CreateIndex {
+            new_indices: vec![segment],
+            removed_indices: vec![],
+        };
+        let read = ds.version().version;
+        CommitBuilder::new(Arc::new(ds))
+            .execute(Transaction::new(read, added, None))
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_segment_that_leaves_its_stop_words_to_lance_anywhere_needs_a_rebuild() {
+        let (funes, older) = (fts_params(model::ENGLISH), older_fts_params());
+        for (base, delta, which) in [(&older, &funes, "the base"), (&funes, &older, "the delta")] {
+            let chunks = negated(2);
+            let dir = tempfile::tempdir().unwrap();
+            let first = build_batch(model::ENGLISH, &chunks[..1], None).unwrap();
+            let mut ds = create(&table_uri(dir.path()), first).await.unwrap();
+            ds.create_index(&["text"], IndexType::Inverted, Some(FTS_INDEX.into()), base, true)
+                .await
+                .unwrap();
+            append(&mut ds, build_batch(model::ENGLISH, &chunks[1..], None).unwrap())
+                .await
+                .unwrap();
+            let ds = add_text_delta(ds, delta).await;
+
+            // Every segment's params read back, so the rebuild is owed to the stop words alone.
+            let mut named = Vec::new();
+            for segment in ds.load_indices().await.unwrap().iter().filter(|i| i.name == FTS_INDEX) {
+                named.push(names_stop_words(&stored_fts_params(&ds, segment).await.unwrap()));
+            }
+            named.sort();
+            assert_eq!(named, [false, true], "{which}");
+            assert!(
+                fts_needs_rebuild(&ds).await.unwrap(),
+                "{which} leaves its stop words to lance"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_text_index_that_names_other_stop_words_is_kept() {
+        // A list that drops "this" and keeps "not", as a newer funes may name.
+        let other = InvertedIndexParams::default().custom_stop_words(Some(vec!["this".into()]));
+        let chunks = negated(2);
+        let dir = tempfile::tempdir().unwrap();
+        let first = build_batch(model::ENGLISH, &chunks[..1], None).unwrap();
+        let mut ds = create(&table_uri(dir.path()), first).await.unwrap();
+        ds.create_index(&["text"], IndexType::Inverted, Some(FTS_INDEX.into()), &other, true)
+            .await
+            .unwrap();
+        assert!(!fts_needs_rebuild(&ds).await.unwrap());
+
+        append(&mut ds, build_batch(model::ENGLISH, &chunks[1..], None).unwrap())
+            .await
+            .unwrap();
+        build_indexes(&mut ds, |event| {
+            if let IndexBuildEvent::Building(phase) = event {
+                panic!("built {phase} whole instead of refreshing it");
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(sub_index_counts(&ds).await.unwrap()[FTS_INDEX], 2, "a base and a delta");
+        assert!(!fts_needs_rebuild(&ds).await.unwrap());
+        // The delta keeps the index's list, not funes's, which drops "not".
+        for (query, hits) in [("not", 2), ("this", 0)] {
+            assert_eq!(text_hits(&ds, query).await, hits, "{query}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_text_index_funes_built_needs_no_rebuild() {
+        let chunks = chunk::chunks_from_turns(&turns(0, 2), true);
+        for model in [model::ENGLISH, model::MULTILINGUAL] {
+            let dir = tempfile::tempdir().unwrap();
+            let first = build_batch(model, &chunks[..1], None).unwrap();
+            let mut ds = create(&table_uri(dir.path()), first).await.unwrap();
+            build_indexes(&mut ds, |_| {}).await.unwrap();
+            assert!(!fts_needs_rebuild(&ds).await.unwrap(), "{} base", model.id());
+
+            append(&mut ds, build_batch(model, &chunks[1..], None).unwrap())
+                .await
+                .unwrap();
+            build_indexes(&mut ds, |event| {
+                if let IndexBuildEvent::Building(phase) = event {
+                    panic!("{}: built {phase} whole instead of refreshing it", model.id());
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(sub_index_counts(&ds).await.unwrap()[FTS_INDEX], 2, "a base and a delta");
+            assert!(!fts_needs_rebuild(&ds).await.unwrap(), "{} delta", model.id());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_text_index_segment_whose_params_cant_be_read_needs_a_rebuild() {
+        let dir = tempfile::tempdir().unwrap();
+        let uri = table_uri(dir.path());
+        let chunks = chunk::chunks_from_turns(&turns(0, 1), true);
+        let mut ds = create(&uri, build_batch(model::ENGLISH, &chunks, None).unwrap())
+            .await
+            .unwrap();
+        build_indexes(&mut ds, |_| {}).await.unwrap();
+        let indices = ds.load_indices().await.unwrap();
+        let segment = indices.iter().find(|i| i.name == FTS_INDEX).unwrap().uuid;
+        let metadata = Path::new(&uri)
+            .join("_indices")
+            .join(segment.to_string())
+            .join(METADATA_FILE);
+        std::fs::write(metadata, b"corrupt").unwrap();
+
+        // A fresh handle, which has not cached the file.
+        let mut ds = open(&uri, HashMap::new()).await.unwrap();
+        assert!(fts_needs_rebuild(&ds).await.unwrap());
+        build_indexes(&mut ds, |_| {}).await.unwrap();
+        assert!(!fts_needs_rebuild(&ds).await.unwrap());
+        assert_eq!(text_hits(&ds, "parsing").await, 1);
     }
 
     #[tokio::test]
@@ -1824,7 +2084,8 @@ mod tests {
             build_indexes(&mut ds, |_| {}).await.unwrap();
         }
         assert_eq!(sub_index_counts(&ds).await.unwrap()[FTS_INDEX], 1 + MERGE_DELTAS);
-        // The next refresh merges the deltas, so it has to read this broken one.
+        // The next refresh merges the deltas, so it has to read this broken one. Its params stay
+        // readable, so the refresh is what finds it broken.
         let indices = ds.load_indices().await.unwrap();
         let delta = indices
             .iter()
@@ -1833,7 +2094,10 @@ mod tests {
             .uuid;
         let delta_dir = std::path::Path::new(&uri).join("_indices").join(delta.to_string());
         for file in std::fs::read_dir(&delta_dir).unwrap() {
-            std::fs::write(file.unwrap().path(), b"corrupt").unwrap();
+            let file = file.unwrap();
+            if file.file_name() != METADATA_FILE {
+                std::fs::write(file.path(), b"corrupt").unwrap();
+            }
         }
 
         // A fresh handle, as the next `funes index` opens: the delta is read from disk, not from

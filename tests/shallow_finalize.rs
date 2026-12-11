@@ -1,8 +1,9 @@
 //! What an index run leaves the memory in, whatever it wrote: an interrupted index build is retried
-//! even when no rows or embeddings remain to write, and once the indexes are current, revisiting an
-//! empty turns directory leaves the dataset alone. The fragments a run wrote are merged, and a
-//! memory of many small indexed fragments is compacted even when nothing is new. Each test runs
-//! `funes index` under a home of its own, so they share one binary.
+//! and a text index that leaves its stop words to lance is built anew, even when no rows or
+//! embeddings remain to write, and once the indexes are current, revisiting an empty turns directory
+//! leaves the dataset alone. The fragments a run wrote are merged, and a memory of many small indexed
+//! fragments is compacted even when nothing is new. Each test runs `funes index` under a home of its
+//! own, so they share one binary.
 
 mod support;
 
@@ -17,7 +18,8 @@ use funes::memory::dataset;
 use futures::TryStreamExt;
 use lance::index::{DatasetIndexExt, DatasetIndexInternalExt};
 use lance::Dataset;
-use lance_index::scalar::FullTextSearchQuery;
+use lance_index::scalar::{FullTextSearchQuery, InvertedIndexParams};
+use lance_index::IndexType;
 
 const ROW_ID: &str = "0123456789abcdef";
 
@@ -123,6 +125,49 @@ async fn an_empty_index_run_repairs_missing_fts_and_then_is_a_noop() {
     );
     assert_eq!(all_rows(&unchanged).await.columns(), before_rows.columns());
     assert_eq!(text_matches(&unchanged).await, vec![ROW_ID.to_string()]);
+}
+
+/// The text index segments of `ds`.
+async fn text_segments(ds: &Dataset) -> Vec<String> {
+    let indices = ds.load_indices().await.unwrap();
+    indices
+        .iter()
+        .filter(|index| index.name == "text_idx")
+        .map(|index| index.uuid.to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_empty_index_run_rebuilds_a_text_index_that_leaves_its_stop_words_to_lance() {
+    let home = tempfile::tempdir().unwrap();
+    let source = tempfile::tempdir().unwrap();
+    let uri = dataset::table_uri(home.path().join("memory"));
+    let row = memory_row(ROW_ID, 0, true);
+    let reader = RecordBatchIterator::new([Ok(row.clone())], row.schema());
+    let mut before = Dataset::write(reader, &uri, None).await.unwrap();
+    // lance's default params, as a funes that left the stop words to lance built the index.
+    let older = InvertedIndexParams::default();
+    before
+        .create_index(&["text"], IndexType::Inverted, Some("text_idx".into()), &older, true)
+        .await
+        .unwrap();
+    let built = text_segments(&before).await;
+
+    support::index(home.path(), source.path());
+    let rebuilt = dataset::open(&uri, HashMap::new()).await.unwrap();
+    let segments = text_segments(&rebuilt).await;
+    assert_eq!(segments.len(), 1);
+    assert!(!built.contains(&segments[0]), "the text index is built anew");
+    assert_eq!(text_matches(&rebuilt).await, vec![ROW_ID.to_string()]);
+
+    let version = rebuilt.version().version;
+    support::index(home.path(), source.path());
+    let unchanged = dataset::open(&uri, HashMap::new()).await.unwrap();
+    assert_eq!(
+        unchanged.version().version,
+        version,
+        "a rebuilt text index is not rebuilt again"
+    );
 }
 
 #[tokio::test]
