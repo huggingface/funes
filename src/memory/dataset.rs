@@ -3,6 +3,7 @@
 //! the FTS/IVF indexes. A command holds the [`Dataset`] and [`RecordBatch`] values these hand out
 //! and hands them back; it names no Lance or arrow API itself.
 
+use super::stop_words;
 use crate::chunk::{self, Chunk};
 use crate::inference::EmbeddingModel;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -656,8 +657,8 @@ pub(crate) const VECTOR_INDEX: &str = "vector_idx";
 #[derive(Debug)]
 pub enum IndexBuildEvent {
     Building(&'static str),
-    /// The index doesn't record its stop words: a segment leaves them to lance while funes names
-    /// them, or its params can't be read. It is built whole next.
+    /// The index doesn't record its stop words: a segment leaves them to lance, or its params can't
+    /// be read. It is built whole next.
     Retokenizing(&'static str),
     MergingFragments(usize),
     MergingDeltas {
@@ -743,32 +744,17 @@ pub async fn scan_languages(ds: &Dataset) -> Result<Languages> {
     })
 }
 
-/// NLTK's English stop words: the list lance 13 removes from English text by default. lance 15's default
-/// keeps 49 of them, negations and contraction pieces such as "not" and "t". An edit to it reaches a
-/// memory's text index only when that index is next built whole: [`fts_needs_rebuild`] keeps an index
-/// that names its stop words.
-const ENGLISH_STOP_WORDS: &str = "\
-    a about above after again against ain all am an and any are aren aren't as at be because been before \
-    being below between both but by can couldn couldn't d did didn didn't do does doesn doesn't doing don \
-    don't down during each few for from further had hadn hadn't has hasn hasn't have haven haven't having \
-    he he'd he'll her here hers herself he's him himself his how i i'd if i'll i'm in into is isn isn't it \
-    it'd it'll it's its itself i've just ll m ma me mightn mightn't more most mustn mustn't my myself needn \
-    needn't no nor not now o of off on once only or other our ours ourselves out over own re s same shan \
-    shan't she she'd she'll she's should shouldn shouldn't should've so some such t than that that'll the \
-    their theirs them themselves then there these they they'd they'll they're they've this those through to \
-    too under until up ve very was wasn wasn't we we'd we'll we're were weren weren't we've what when where \
-    which while who whom why will with won won't wouldn wouldn't y you you'd you'll your you're yours \
-    yourself yourselves you've";
-
-/// English memories name their stop words. lance's default list changes between lance versions, while a
-/// list given here is stored with the index, and lance tokenizes every later refresh and query with it.
-/// The default analyzer splits text only on spaces and punctuation, so a Chinese clause is one token.
+/// The text index params of a memory embedded with `model`. Each model names its [`stop_words`], as
+/// lance's own lists change between lance versions. The simple analyzer splits text only on spaces and
+/// punctuation, so a Chinese clause is one token, where ICU splits it into words.
 fn fts_params(model: EmbeddingModel) -> InvertedIndexParams {
-    match model {
-        EmbeddingModel::BgeSmallEn => InvertedIndexParams::default()
-            .custom_stop_words(Some(ENGLISH_STOP_WORDS.split_whitespace().map(String::from).collect())),
-        EmbeddingModel::MultilingualE5Small => InvertedIndexParams::default().base_tokenizer("icu".to_string()),
-    }
+    let (analyzer, stop_words) = match model {
+        EmbeddingModel::BgeSmallEn => ("simple", stop_words::ENGLISH),
+        EmbeddingModel::MultilingualE5Small => ("icu", stop_words::MULTILINGUAL),
+    };
+    InvertedIndexParams::default()
+        .base_tokenizer(analyzer.to_string())
+        .custom_stop_words(Some(stop_words.iter().map(|word| word.to_string()).collect()))
 }
 
 /// Build or refresh the required text index and optional vector index. A text index that
@@ -863,20 +849,18 @@ pub(crate) async fn fts_needs_refresh(ds: &Dataset) -> Result<bool> {
         .is_empty())
 }
 
-/// Whether the text index must be built whole: a segment leaves its stop words to lance while
-/// [`fts_params`] names them, as an older funes built it, or a segment's params can't be read. lance's
-/// own list changes between lance versions and a segment doesn't record which one tokenized its rows,
-/// so a query may keep words its rows dropped. An index whose segments all name their stop words is
-/// kept, even when they are not funes's: lance tokenizes its rows and its queries with them alike, and
-/// a newer funes may have built it.
+/// Whether the text index must be built whole: a segment leaves its stop words to lance, as an older
+/// funes built it, or a segment's params can't be read. lance's own lists change between lance versions
+/// and a segment doesn't record which one tokenized its rows, so a query may keep words its rows
+/// dropped. An index whose segments all name their stop words is kept, even when they are not funes's:
+/// lance tokenizes its rows and its queries with them alike, and a newer funes may have built it.
 pub(crate) async fn fts_needs_rebuild(ds: &Dataset) -> Result<bool> {
-    let funes_names = names_stop_words(&fts_params(embedding_model(ds)?));
     let indices = ds.load_indices().await.context("listing the indexes")?;
     for segment in indices.iter().filter(|i| i.name == FTS_INDEX) {
-        let kept = stored_fts_params(ds, segment)
+        let named = stored_fts_params(ds, segment)
             .await
-            .is_ok_and(|stored| names_stop_words(&stored) || !funes_names);
-        if !kept {
+            .is_ok_and(|stored| names_stop_words(&stored));
+        if !named {
             return Ok(true);
         }
     }
@@ -1644,97 +1628,108 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_english_memory_drops_nltk_stop_words_in_every_segment() {
+    async fn a_memory_drops_the_stop_words_it_names_in_every_segment() {
         let chunks = negated(2);
-        let dir = tempfile::tempdir().unwrap();
-        let first = build_batch(model::ENGLISH, &chunks[..1], None).unwrap();
-        let mut ds = create(&table_uri(dir.path()), first).await.unwrap();
-        build_indexes(&mut ds, |_| {}).await.unwrap();
-        append(&mut ds, build_batch(model::ENGLISH, &chunks[1..], None).unwrap())
-            .await
-            .unwrap();
-        build_indexes(&mut ds, |event| {
-            if let IndexBuildEvent::Building(phase) = event {
-                panic!("built {phase} whole instead of refreshing it");
-            }
-        })
-        .await
-        .unwrap();
-
-        let segments: Vec<_> = ds
-            .load_indices()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|i| i.name == FTS_INDEX)
-            .map(|i| i.uuid)
-            .collect();
-        assert_eq!(segments.len(), 2, "a base and a delta");
-        // The params JSON each segment stores, which every lance version reads back.
-        let pinned = serde_json::json!(ENGLISH_STOP_WORDS.split_whitespace().collect::<Vec<_>>());
-        for uuid in segments {
-            let index = ds
-                .open_scalar_index("text", &uuid, &NoOpMetricsCollector)
+        for (model, named) in [
+            (model::ENGLISH, stop_words::ENGLISH),
+            (model::MULTILINGUAL, stop_words::MULTILINGUAL),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let first = build_batch(model, &chunks[..1], None).unwrap();
+            let mut ds = create(&table_uri(dir.path()), first).await.unwrap();
+            build_indexes(&mut ds, |_| {}).await.unwrap();
+            append(&mut ds, build_batch(model, &chunks[1..], None).unwrap())
                 .await
                 .unwrap();
-            let params = index.as_any().downcast_ref::<InvertedIndex>().unwrap().params();
-            let stored = serde_json::to_value(params).unwrap();
-            assert_eq!(stored["custom_stop_words"], pinned, "segment {uuid}");
-        }
-        // lance 15's own English list keeps "not".
-        for (query, hits) in [("not", 0), ("parse", 2)] {
-            assert_eq!(text_hits(&ds, query).await, hits, "{query}");
+            build_indexes(&mut ds, |event| {
+                if let IndexBuildEvent::Building(phase) = event {
+                    panic!("built {phase} whole instead of refreshing it");
+                }
+            })
+            .await
+            .unwrap();
+
+            let segments: Vec<_> = ds
+                .load_indices()
+                .await
+                .unwrap()
+                .iter()
+                .filter(|i| i.name == FTS_INDEX)
+                .map(|i| i.uuid)
+                .collect();
+            assert_eq!(segments.len(), 2, "{}: a base and a delta", model.id());
+            // The params JSON each segment stores, which every lance version reads back.
+            let pinned = serde_json::json!(named);
+            for uuid in segments {
+                let index = ds
+                    .open_scalar_index("text", &uuid, &NoOpMetricsCollector)
+                    .await
+                    .unwrap();
+                let params = index.as_any().downcast_ref::<InvertedIndex>().unwrap().params();
+                let stored = serde_json::to_value(params).unwrap();
+                assert_eq!(stored["custom_stop_words"], pinned, "{}: segment {uuid}", model.id());
+            }
+            // "not" is a stop word in funes's lists and not in lance 15's own.
+            for (query, hits) in [("not", 0), ("parse", 2)] {
+                assert_eq!(text_hits(&ds, query).await, hits, "{}: {query}", model.id());
+            }
         }
     }
 
-    /// The text index params of a funes that left the stop words to lance: lance 15's English list
-    /// keeps "not".
-    fn older_fts_params() -> InvertedIndexParams {
-        InvertedIndexParams::default()
+    /// The text index params of a funes that left the stop words to lance. lance 15's own lists don't
+    /// hold "not".
+    fn older_fts_params(model: EmbeddingModel) -> InvertedIndexParams {
+        match model {
+            EmbeddingModel::BgeSmallEn => InvertedIndexParams::default(),
+            EmbeddingModel::MultilingualE5Small => InvertedIndexParams::default().base_tokenizer("icu".into()),
+        }
     }
 
     #[tokio::test]
     async fn build_indexes_rebuilds_a_text_index_that_leaves_its_stop_words_to_lance() {
         let chunks = negated(2);
-        let dir = tempfile::tempdir().unwrap();
-        let first = build_batch(model::ENGLISH, &chunks[..1], None).unwrap();
-        let mut ds = create(&table_uri(dir.path()), first).await.unwrap();
-        ds.create_index(
-            &["text"],
-            IndexType::Inverted,
-            Some(FTS_INDEX.into()),
-            &older_fts_params(),
-            true,
-        )
-        .await
-        .unwrap();
-        append(&mut ds, build_batch(model::ENGLISH, &chunks[1..], None).unwrap())
+        for model in [model::ENGLISH, model::MULTILINGUAL] {
+            let dir = tempfile::tempdir().unwrap();
+            let first = build_batch(model, &chunks[..1], None).unwrap();
+            let mut ds = create(&table_uri(dir.path()), first).await.unwrap();
+            ds.create_index(
+                &["text"],
+                IndexType::Inverted,
+                Some(FTS_INDEX.into()),
+                &older_fts_params(model),
+                true,
+            )
             .await
             .unwrap();
-        optimize_index(&mut ds, FTS_INDEX, 1, |_| {}).await.unwrap();
-        assert_eq!(sub_index_counts(&ds).await.unwrap()[FTS_INDEX], 2, "a base and a delta");
-        assert_eq!(text_hits(&ds, "not").await, 2);
-        assert!(fts_needs_rebuild(&ds).await.unwrap());
+            append(&mut ds, build_batch(model, &chunks[1..], None).unwrap())
+                .await
+                .unwrap();
+            optimize_index(&mut ds, FTS_INDEX, 1, |_| {}).await.unwrap();
+            assert_eq!(sub_index_counts(&ds).await.unwrap()[FTS_INDEX], 2, "a base and a delta");
+            assert_eq!(text_hits(&ds, "not").await, 2, "{}", model.id());
+            assert!(fts_needs_rebuild(&ds).await.unwrap(), "{}", model.id());
 
-        let events = RefCell::new(Vec::new());
-        build_indexes(&mut ds, |event| events.borrow_mut().push(event))
-            .await
-            .unwrap();
-        assert!(
-            matches!(
-                events.borrow().as_slice(),
-                [
-                    IndexBuildEvent::Retokenizing("text search index"),
-                    IndexBuildEvent::Building("text search index")
-                ]
-            ),
-            "{:?}",
-            events.borrow()
-        );
-        assert_eq!(sub_index_counts(&ds).await.unwrap()[FTS_INDEX], 1, "built whole");
-        assert!(!fts_needs_rebuild(&ds).await.unwrap());
-        for (query, hits) in [("not", 0), ("parse", 2)] {
-            assert_eq!(text_hits(&ds, query).await, hits, "{query}");
+            let events = RefCell::new(Vec::new());
+            build_indexes(&mut ds, |event| events.borrow_mut().push(event))
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    events.borrow().as_slice(),
+                    [
+                        IndexBuildEvent::Retokenizing("text search index"),
+                        IndexBuildEvent::Building("text search index")
+                    ]
+                ),
+                "{}: {:?}",
+                model.id(),
+                events.borrow()
+            );
+            assert_eq!(sub_index_counts(&ds).await.unwrap()[FTS_INDEX], 1, "built whole");
+            assert!(!fts_needs_rebuild(&ds).await.unwrap(), "{}", model.id());
+            for (query, hits) in [("not", 0), ("parse", 2)] {
+                assert_eq!(text_hits(&ds, query).await, hits, "{}: {query}", model.id());
+            }
         }
     }
 
@@ -1772,7 +1767,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_segment_that_leaves_its_stop_words_to_lance_anywhere_needs_a_rebuild() {
-        let (funes, older) = (fts_params(model::ENGLISH), older_fts_params());
+        let (funes, older) = (fts_params(model::ENGLISH), older_fts_params(model::ENGLISH));
         for (base, delta, which) in [(&older, &funes, "the base"), (&funes, &older, "the delta")] {
             let chunks = negated(2);
             let dir = tempfile::tempdir().unwrap();
