@@ -10,7 +10,7 @@
 //! stores, knowing nothing about the Hub. [`remote`] is **transport** — the pinned reads and the
 //! commits of an append or a compaction, over the Hub client in [`crate::hub`].
 //! [`card`] serves a published memory's dataset card, [`lock`] the local writer lock, [`receipt`]
-//! what this host pushed to each remote.
+//! what this host pushed to each remote, [`stop_words`] the stop words its text indexes name.
 //!
 //! The commands ask this module what state a memory is in; they never infer it from error shapes.
 
@@ -21,6 +21,7 @@ pub mod fetch_store;
 pub mod lock;
 pub mod receipt;
 pub mod remote;
+mod stop_words;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
