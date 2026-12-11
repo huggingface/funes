@@ -951,7 +951,9 @@ mod tests {
     use futures::TryStreamExt;
     use lance::dataset::transaction::{Operation, Transaction};
     use lance::dataset::CommitBuilder;
-    use lance_index::scalar::FullTextSearchQuery;
+    use lance::index::DatasetIndexExt;
+    use lance_index::scalar::{FullTextSearchQuery, InvertedIndexParams};
+    use lance_index::IndexType;
     use lance_io::object_store::ObjectStore as LanceObjectStore;
     use object_store::path::Path as OPath;
     use object_store::ObjectStoreExt;
@@ -1021,12 +1023,24 @@ mod tests {
     }
 
     /// A Hub at `hub/` holding an indexed row and three pushed ones, and a frozen copy of it at
-    /// `snap/`, as a pinned revision reads it. Returns the store, the dataset and its version.
-    async fn hub_and_snapshot(authority: &str) -> (Arc<LanceObjectStore>, Dataset, u64) {
+    /// `snap/`, as a pinned revision reads it. Returns the store, the dataset and its version. The
+    /// text index is built with `fts`, or as funes builds it.
+    async fn hub_and_snapshot(
+        authority: &str,
+        fts: Option<&InvertedIndexParams>,
+    ) -> (Arc<LanceObjectStore>, Dataset, u64) {
         let hub_uri = format!("shared-memory://{authority}/hub/chunks.lance");
         let (store, _) = LanceObjectStore::from_uri(&hub_uri).await.unwrap();
         let mut ds = Dataset::write(text_rows("base"), &hub_uri, None).await.unwrap();
-        dataset::build_indexes(&mut ds, |_| {}).await.unwrap();
+        match fts {
+            Some(params) => {
+                let name = Some(dataset::FTS_INDEX.to_string());
+                ds.create_index(&["text"], IndexType::Inverted, name, params, true)
+                    .await
+                    .unwrap();
+            }
+            None => dataset::build_indexes(&mut ds, |_| {}).await.unwrap(),
+        }
         for text in ["one", "two", "three"] {
             ds.append(text_rows(text), None).await.unwrap();
         }
@@ -1083,7 +1097,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_compaction_replays_onto_a_push_that_landed_meanwhile() {
-        let (store, ds, read) = hub_and_snapshot("replay").await;
+        let (store, ds, read) = hub_and_snapshot("replay", None).await;
         let compacted = dataset::fragments_to_compact(&ds).await.unwrap();
         assert_eq!(compacted, 3);
 
@@ -1131,8 +1145,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_compaction_rebuilds_a_text_index_that_leaves_its_stop_words_to_lance_onto_a_push() {
+        // lance's default params, as a funes that left the stop words to lance built the index.
+        let older = InvertedIndexParams::default();
+        let (store, ds, read) = hub_and_snapshot("retokenize", Some(&older)).await;
+        assert!(dataset::fts_needs_rebuild(&ds).await.unwrap());
+        let reserve = Operation::ReserveFragments {
+            num_fragments: dataset::fragments_to_compact(&ds).await.unwrap() as u32,
+        };
+        let mut hub = CommitBuilder::new(Arc::new(ds))
+            .execute(Transaction::new(read, reserve, None))
+            .await
+            .unwrap();
+        hub.append(text_rows("pushed"), None).await.unwrap();
+
+        let txns = compact_snapshot("retokenize", &store, read).await;
+        let head = replay_onto(hub, read, &txns)
+            .await
+            .unwrap()
+            .expect("only a push landed");
+
+        head.validate().await.unwrap();
+        let segments = dataset::sub_index_counts(&head).await.unwrap()[dataset::FTS_INDEX];
+        assert_eq!(segments, 1, "the text index is built whole");
+        assert!(!dataset::fts_needs_rebuild(&head).await.unwrap());
+        for (query, indexed) in [("base", true), ("two", true), ("pushed", false)] {
+            let mut scan = head.scan();
+            scan.full_text_search(FullTextSearchQuery::new(query.to_string()))
+                .unwrap();
+            if indexed {
+                scan.fast_search();
+            }
+            assert_eq!(scan.count_rows().await.unwrap(), 1, "{query}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_compaction_replays_onto_a_push_that_counted_its_languages() {
-        let (store, ds, read) = hub_and_snapshot("languages").await;
+        let (store, ds, read) = hub_and_snapshot("languages", None).await;
         let reserve = Operation::ReserveFragments {
             num_fragments: dataset::fragments_to_compact(&ds).await.unwrap() as u32,
         };
@@ -1157,7 +1207,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_compaction_does_not_replay_over_deleted_history() {
-        let (store, mut hub, read) = hub_and_snapshot("history").await;
+        let (store, mut hub, read) = hub_and_snapshot("history", None).await;
         hub.append(text_rows("pushed"), None).await.unwrap();
         hub.append(text_rows("again"), None).await.unwrap();
         // Another compaction landed, then its cleanup deleted the versions in between.
@@ -1170,7 +1220,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_compaction_does_not_replay_onto_another_compaction() {
-        let (store, mut ds, read) = hub_and_snapshot("refuse").await;
+        let (store, mut ds, read) = hub_and_snapshot("refuse", None).await;
         dataset::compact_fragments(&mut ds, |_| {}).await.unwrap();
 
         let txns = compact_snapshot("refuse", &store, read).await;

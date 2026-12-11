@@ -100,6 +100,12 @@ remote on its own, once 500 rows sit unindexed there. To compact a large remote,
 with `hf download <org>/<repo> --repo-type dataset`: as long as nothing is pushed in between, the
 compaction then reads its files from that cache instead of fetching them one at a time.
 
+A text index keeps the tokenizer settings it was built with, and a search tokenizes the query with
+them. An older funes left the English stop words to lance, whose list changes between lance
+versions, so the rows of such an index and a query may not drop the same words. A compaction builds
+such an index anew with funes's own list: a local memory's at its next index run, a remote's at its
+next compaction. The rebuild reads the text of every row once more, and embeds none of it.
+
 ## Sessions not in English
 
 funes embeds with `BAAI/bge-small-en-v1.5`, an English model. For sessions in another language,
