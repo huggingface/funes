@@ -143,16 +143,13 @@ fn validate(t: &Turn) -> Result<()> {
             bail!("{field} {count} is negative");
         }
     }
-    let cache = t
-        .cache_read_tokens
-        .unwrap_or(0)
-        .saturating_add(t.cache_write_tokens.unwrap_or(0));
+    let (read, write) = (t.cache_read_tokens.unwrap_or(0), t.cache_write_tokens.unwrap_or(0));
     match t.prompt_tokens {
         None if t.cache_read_tokens.or(t.cache_write_tokens).is_some() => {
             bail!("cache_read_tokens or cache_write_tokens without prompt_tokens")
         }
-        Some(prompt) if cache > prompt => {
-            bail!("cache_read_tokens + cache_write_tokens = {cache} exceeds prompt_tokens {prompt}")
+        Some(prompt) if read.checked_add(write).is_none_or(|cache| cache > prompt) => {
+            bail!("cache_read_tokens {read} + cache_write_tokens {write} exceed prompt_tokens {prompt}")
         }
         _ => {}
     }
@@ -248,7 +245,12 @@ mod tests {
             (
                 r#""seq":0,"#,
                 r#""seq":0,"prompt_tokens":10,"cache_read_tokens":8,"cache_write_tokens":3,"#,
-                "exceeds prompt_tokens 10",
+                "exceed prompt_tokens 10",
+            ),
+            (
+                r#""seq":0,"#,
+                r#""seq":0,"prompt_tokens":9223372036854775807,"cache_read_tokens":9223372036854775807,"cache_write_tokens":1,"#,
+                "exceed prompt_tokens 9223372036854775807",
             ),
         ];
         for (from, to, reason) in bad {
