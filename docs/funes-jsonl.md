@@ -56,7 +56,8 @@ The token counts are what the harness recorded for that call. Stored, not used f
 them out of its input count needs them added. A harness that counts reasoning apart from its output
 needs it added to `output_tokens`. When one call produced several turns, only one of them carries
 its counts, so a sum over turns counts each call once. Pick an `assistant` turn of that call holding
-a `tool_use` block or non-blank `text`. funes stores no rows for blank text, nor for thinking under
+a `tool_use` block or non-blank `text`, or non-blank `thinking` if the call produced nothing else.
+funes stores no rows for a blank `text` or `thinking` block, nor for any thinking under
 `--no-thinking`, and the ATIF export reads counts from assistant turns only. A call that produced no
 turn, such as a context compaction, has nowhere to put its counts, so sums over turns leave it out.
 
