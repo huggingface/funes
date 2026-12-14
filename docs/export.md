@@ -61,7 +61,8 @@ An exported file is rebuilt from what the memory stores, not from the agent's ra
   payloads elided to `[elided]`, leading and trailing whitespace trimmed, and secrets replaced by
   `[REDACTED:<detector>]` markers in a pushed (or scrubbed) memory.
 - **Held-back blocks:** blocks that the [`funes push`](push.md) secret gate held back are absent
-  from a pushed memory. Blocks that `funes scrub` dropped are absent from a scrubbed one.
+  from a pushed memory. Blocks that `funes scrub` dropped are absent from a scrubbed one. A turn
+  left with no blocks loses its token counts too.
 - **Excluded thinking:** `reasoning_content` is absent when the memory was indexed with
   `--no-thinking`.
 - **Turns indexed before these columns existed:** older rows lack `cwd`, `model_name`, `is_error`,
