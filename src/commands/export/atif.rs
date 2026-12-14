@@ -28,7 +28,7 @@ pub struct Turn {
     pub role: String,
     pub model: Option<String>,
     pub cwd: Option<String>,
-    pub input_tokens: Option<i64>,
+    pub prompt_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
     pub cache_read_tokens: Option<i64>,
     pub cache_write_tokens: Option<i64>,
@@ -188,7 +188,7 @@ pub fn turns_from_chunks(chunks: &[Chunk]) -> (String, Vec<Turn>) {
                 role: head.role.clone(),
                 model: head.model.clone(),
                 cwd: head.cwd.clone(),
-                input_tokens: head.input_tokens,
+                prompt_tokens: head.prompt_tokens,
                 output_tokens: head.output_tokens,
                 cache_read_tokens: head.cache_read_tokens,
                 cache_write_tokens: head.cache_write_tokens,
@@ -200,7 +200,7 @@ pub fn turns_from_chunks(chunks: &[Chunk]) -> (String, Vec<Turn>) {
         if turn.cwd.is_none() {
             turn.cwd = head.cwd.clone();
         }
-        turn.input_tokens = turn.input_tokens.or(head.input_tokens);
+        turn.prompt_tokens = turn.prompt_tokens.or(head.prompt_tokens);
         turn.output_tokens = turn.output_tokens.or(head.output_tokens);
         turn.cache_read_tokens = turn.cache_read_tokens.or(head.cache_read_tokens);
         turn.cache_write_tokens = turn.cache_write_tokens.or(head.cache_write_tokens);
@@ -428,12 +428,11 @@ fn push_observation(step: &mut Step, source_call_id: String, content: String, ex
 }
 
 fn add_counts(metrics: &mut Option<Metrics>, turn: &Turn) {
-    let prompt = sum([turn.input_tokens, turn.cache_read_tokens, turn.cache_write_tokens]);
-    if prompt.is_none() && turn.output_tokens.is_none() {
+    if turn.prompt_tokens.is_none() && turn.output_tokens.is_none() {
         return;
     }
     let m = metrics.get_or_insert_with(Metrics::default);
-    m.prompt_tokens = sum([m.prompt_tokens, prompt]);
+    m.prompt_tokens = sum([m.prompt_tokens, turn.prompt_tokens]);
     m.completion_tokens = sum([m.completion_tokens, turn.output_tokens]);
     m.cached_tokens = sum([m.cached_tokens, turn.cache_read_tokens]);
     m.extra = sum([m.extra.as_ref().map(|e| e.cache_write_tokens), turn.cache_write_tokens])
@@ -501,7 +500,7 @@ mod tests {
             role: role.into(),
             model: None,
             cwd: None,
-            input_tokens: None,
+            prompt_tokens: None,
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
@@ -692,7 +691,7 @@ mod tests {
         let mut read = block(0, "tool_use", r#"{"path":"calc.py"}"#);
         read.tool_name = Some("read".into());
         let mut call = turn(4, "assistant", vec![read]);
-        call.input_tokens = Some(2);
+        call.prompt_tokens = Some(159_166);
         call.output_tokens = Some(847);
         call.cache_read_tokens = Some(155_350);
         call.cache_write_tokens = Some(3_814);
@@ -700,7 +699,7 @@ mod tests {
         out.tool_name = Some("read".into());
         let res = turn(5, "tool", vec![out]);
         let mut fixed = turn(6, "assistant", vec![block(0, "text", "Fixed.")]);
-        fixed.input_tokens = Some(10);
+        fixed.prompt_tokens = Some(1_010);
         fixed.output_tokens = Some(20);
         fixed.cache_read_tokens = Some(1_000);
 

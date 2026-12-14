@@ -134,7 +134,7 @@ fn validate(t: &Turn) -> Result<()> {
         }
     }
     for (field, count) in [
-        ("input_tokens", t.input_tokens),
+        ("prompt_tokens", t.prompt_tokens),
         ("output_tokens", t.output_tokens),
         ("cache_read_tokens", t.cache_read_tokens),
         ("cache_write_tokens", t.cache_write_tokens),
@@ -142,6 +142,19 @@ fn validate(t: &Turn) -> Result<()> {
         if let Some(count) = count.filter(|&n| n < 0) {
             bail!("{field} {count} is negative");
         }
+    }
+    let cache = t
+        .cache_read_tokens
+        .unwrap_or(0)
+        .saturating_add(t.cache_write_tokens.unwrap_or(0));
+    match t.prompt_tokens {
+        None if t.cache_read_tokens.or(t.cache_write_tokens).is_some() => {
+            bail!("cache_read_tokens or cache_write_tokens without prompt_tokens")
+        }
+        Some(prompt) if cache > prompt => {
+            bail!("cache_read_tokens + cache_write_tokens = {cache} exceeds prompt_tokens {prompt}")
+        }
+        _ => {}
     }
     for (i, b) in t.blocks.iter().enumerate() {
         if !BLOCK_TYPES.contains(&b.block_type.as_str()) {
@@ -224,8 +237,18 @@ mod tests {
             (r#""seq":0,"#, r#""seq":0,"model":"   ","#, "model \"   \" is empty"),
             (
                 r#""seq":0,"#,
-                r#""seq":0,"input_tokens":-1,"#,
-                "input_tokens -1 is negative",
+                r#""seq":0,"prompt_tokens":-1,"#,
+                "prompt_tokens -1 is negative",
+            ),
+            (
+                r#""seq":0,"#,
+                r#""seq":0,"cache_read_tokens":5,"#,
+                "without prompt_tokens",
+            ),
+            (
+                r#""seq":0,"#,
+                r#""seq":0,"prompt_tokens":10,"cache_read_tokens":8,"cache_write_tokens":3,"#,
+                "exceeds prompt_tokens 10",
             ),
         ];
         for (from, to, reason) in bad {
@@ -259,7 +282,7 @@ mod tests {
             ts: "2026-09-18T09:41:07Z".into(),
             role: "assistant".into(),
             model: None,
-            input_tokens: None,
+            prompt_tokens: None,
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,

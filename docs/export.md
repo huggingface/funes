@@ -48,11 +48,10 @@ python -m harbor.utils.trajectory_validator ./trajectories/<session_id>.json
 ## Token counts
 
 An agent step's `metrics` adds up the [token counts](funes-jsonl.md#the-turn) of the model calls
-behind it. `prompt_tokens` counts their input, cache read and cache write tokens together,
-`cached_tokens` the cache reads alone, `completion_tokens` the output, and
-`extra.cache_write_tokens` the cache writes. `final_metrics` totals each count over the steps that
-carry it, and its `total_steps` counts every step. A step whose turns carry no counts has no
-`metrics`, and a session with none has no `final_metrics`.
+behind it. `prompt_tokens` counts their prompts, `cached_tokens` the cache reads,
+`completion_tokens` the output, and `extra.cache_write_tokens` the cache writes. `final_metrics`
+totals each count over the steps that carry it, and its `total_steps` counts every step. A step
+whose turns carry no counts has no `metrics`, and a session with none has no `final_metrics`.
 
 ## What a trajectory can lack
 

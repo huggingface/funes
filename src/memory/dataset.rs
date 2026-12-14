@@ -510,8 +510,8 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
             s("cwd"),
         );
         let (seq, block_idx, split_idx) = (n("seq"), n("block_idx"), n("split_idx"));
-        let (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) = (
-            n("input_tokens"),
+        let (prompt_tokens, output_tokens, cache_read_tokens, cache_write_tokens) = (
+            n("prompt_tokens"),
             n("output_tokens"),
             n("cache_read_tokens"),
             n("cache_write_tokens"),
@@ -539,7 +539,7 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
                 model: model.opt(i).map(str::to_string),
                 is_error: is_error.opt(i),
                 cwd: cwd.opt(i).map(str::to_string),
-                input_tokens: input_tokens.opt(i),
+                prompt_tokens: prompt_tokens.opt(i),
                 output_tokens: output_tokens.opt(i),
                 cache_read_tokens: cache_read_tokens.opt(i),
                 cache_write_tokens: cache_write_tokens.opt(i),
@@ -1074,7 +1074,7 @@ pub(crate) fn schema(model: EmbeddingModel) -> Arc<Schema> {
             utf8("model"),
             Field::new("is_error", DataType::Boolean, true),
             utf8("cwd"),
-            i64f("input_tokens"),
+            i64f("prompt_tokens"),
             i64f("output_tokens"),
             i64f("cache_read_tokens"),
             i64f("cache_write_tokens"),
@@ -1123,7 +1123,7 @@ pub(crate) fn build_batch(
             Arc::new(s(&|c| c.model.clone())),
             Arc::new(b(&|c| c.is_error)),
             Arc::new(s(&|c| c.cwd.clone())),
-            Arc::new(i(&|c| c.input_tokens)),
+            Arc::new(i(&|c| c.prompt_tokens)),
             Arc::new(i(&|c| c.output_tokens)),
             Arc::new(i(&|c| c.cache_read_tokens)),
             Arc::new(i(&|c| c.cache_write_tokens)),
@@ -1209,7 +1209,7 @@ mod tests {
                 ts: "2026-01-01T00:00:00Z".into(),
                 role: "assistant".into(),
                 model: None,
-                input_tokens: None,
+                prompt_tokens: None,
                 output_tokens: None,
                 cache_read_tokens: None,
                 cache_write_tokens: None,
@@ -2244,7 +2244,7 @@ mod tests {
                 "model",
                 "is_error",
                 "cwd",
-                "input_tokens",
+                "prompt_tokens",
                 "output_tokens",
                 "cache_read_tokens",
                 "cache_write_tokens",
@@ -2263,7 +2263,7 @@ mod tests {
             "model",
             "is_error",
             "cwd",
-            "input_tokens",
+            "prompt_tokens",
             "output_tokens",
             "cache_read_tokens",
             "cache_write_tokens",
@@ -2287,7 +2287,7 @@ mod tests {
         let mut v2 = turns(2, 1);
         v2[0].model = Some("Qwen/Qwen3.8-27B".into());
         v2[0].cwd = Some("/home/me/llama.cpp".into());
-        v2[0].input_tokens = Some(2);
+        v2[0].prompt_tokens = Some(155_352);
         v2[0].output_tokens = Some(847);
         v2[0].cache_read_tokens = Some(155_350);
         v2[0].blocks = vec![Block {
@@ -2306,7 +2306,7 @@ mod tests {
         assert_eq!(all[2].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
         assert_eq!(all[2].is_error, Some(true));
         assert_eq!(all[2].cwd.as_deref(), Some("/home/me/llama.cpp"));
-        assert_eq!(all[2].input_tokens, Some(2));
+        assert_eq!(all[2].prompt_tokens, Some(155_352));
         assert_eq!(all[2].output_tokens, Some(847));
         assert_eq!(all[2].cache_read_tokens, Some(155_350));
         assert_eq!(all[2].cache_write_tokens, None);

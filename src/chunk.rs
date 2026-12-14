@@ -69,7 +69,7 @@ pub struct Chunk {
     pub is_error: Option<bool>,
     /// The turn's `cwd` as given, where `workdir` is its munged facet.
     pub cwd: Option<String>,
-    pub input_tokens: Option<i64>,
+    pub prompt_tokens: Option<i64>,
     pub output_tokens: Option<i64>,
     pub cache_read_tokens: Option<i64>,
     pub cache_write_tokens: Option<i64>,
@@ -333,7 +333,7 @@ pub fn chunks_from_turns(turns: &[Turn], include_thinking: bool) -> Vec<Chunk> {
                     model: turn.model.clone(),
                     is_error: block.is_error,
                     cwd: turn.cwd.clone(),
-                    input_tokens: turn.input_tokens,
+                    prompt_tokens: turn.prompt_tokens,
                     output_tokens: turn.output_tokens,
                     cache_read_tokens: turn.cache_read_tokens,
                     cache_write_tokens: turn.cache_write_tokens,
@@ -392,7 +392,7 @@ mod tests {
             ts: "2026-01-01T00:00:00Z".into(),
             role: "assistant".into(),
             model: None,
-            input_tokens: None,
+            prompt_tokens: None,
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
@@ -582,7 +582,7 @@ mod tests {
         let mut t = turn(vec![blk]);
         t.model = Some("Qwen/Qwen3.8-27B".into());
         t.cwd = Some("/home/me/llama.cpp".into());
-        t.input_tokens = Some(2);
+        t.prompt_tokens = Some(159_166);
         t.output_tokens = Some(847);
         t.cache_read_tokens = Some(155_350);
         t.cache_write_tokens = Some(3_814);
@@ -595,7 +595,7 @@ mod tests {
             assert_eq!(c.model.as_deref(), Some("Qwen/Qwen3.8-27B"));
             assert_eq!(c.is_error, Some(true));
             assert_eq!(c.cwd.as_deref(), Some("/home/me/llama.cpp"));
-            assert_eq!(c.input_tokens, Some(2));
+            assert_eq!(c.prompt_tokens, Some(159_166));
             assert_eq!(c.output_tokens, Some(847));
             assert_eq!(c.cache_read_tokens, Some(155_350));
             assert_eq!(c.cache_write_tokens, Some(3_814));

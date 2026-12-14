@@ -141,7 +141,7 @@ async fn turns_files_are_indexed_and_invalid_ones_rejected() {
     std::fs::write(
         &meta,
         concat!(
-            r#"{"session_id":"meta","turn_uuid":"t1","seq":0,"ts":"2026-09-18T14:00:00Z","role":"assistant","model":"Qwen/Qwen3.8-27B","input_tokens":2,"output_tokens":847,"cache_read_tokens":155350,"cache_write_tokens":3814,"harness":"pi","cwd":"/home/me/llama.cpp","blocks":[{"block_type":"tool_use","text":"{}","tool_name":"bash","tool_use_id":"c7"}]}"#,
+            r#"{"session_id":"meta","turn_uuid":"t1","seq":0,"ts":"2026-09-18T14:00:00Z","role":"assistant","model":"Qwen/Qwen3.8-27B","prompt_tokens":159166,"output_tokens":847,"cache_read_tokens":155350,"cache_write_tokens":3814,"harness":"pi","cwd":"/home/me/llama.cpp","blocks":[{"block_type":"tool_use","text":"{}","tool_name":"bash","tool_use_id":"c7"}]}"#,
             "\n",
             r#"{"session_id":"meta","turn_uuid":"t2","seq":1,"ts":"2026-09-18T14:00:01Z","role":"tool","harness":"pi","blocks":[{"block_type":"tool_result","text":"Exit code 1","tool_name":"bash","tool_use_id":"c7","is_error":true}]}"#,
             "\n"
@@ -161,7 +161,7 @@ async fn turns_files_are_indexed_and_invalid_ones_rejected() {
     assert_eq!(chunks[0].tool_use_id.as_deref(), Some("c7"));
     assert_eq!(chunks[0].is_error, None);
     assert_eq!(chunks[0].cwd.as_deref(), Some("/home/me/llama.cpp"));
-    assert_eq!(chunks[0].input_tokens, Some(2));
+    assert_eq!(chunks[0].prompt_tokens, Some(159_166));
     assert_eq!(chunks[0].output_tokens, Some(847));
     assert_eq!(chunks[0].cache_read_tokens, Some(155_350));
     assert_eq!(chunks[0].cache_write_tokens, Some(3_814));

@@ -897,7 +897,7 @@ mod tests {
             ts: "2026-01-01T00:00:00Z".into(),
             role: "assistant".into(),
             model: None,
-            input_tokens: None,
+            prompt_tokens: None,
             output_tokens: None,
             cache_read_tokens: None,
             cache_write_tokens: None,
