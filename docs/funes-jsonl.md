@@ -45,7 +45,18 @@ Re-emit the file, or upgrade funes, and it is read again.
 | `cwd` | string | no | the working directory the conversation ran in, *as a path on the indexing machine*. Stored as given, and funes derives the `workdir` and `repo` facets from it (`git -C <cwd> remote -v`). Absent → no repo facet. |
 | `parent_uuid` | string | no | the turn this one replies to. Stored; not used for ranking. |
 | `model` | string | no | the model that produced this turn, as its harness recorded it (non-empty when set). Stored, not used for ranking. |
+| `input_tokens` | integer | no | prompt tokens of the model call that produced this turn, cache reads and writes excluded. |
+| `output_tokens` | integer | no | tokens that call generated, reasoning included. |
+| `cache_read_tokens` | integer | no | prompt tokens that call read from a cache. |
+| `cache_write_tokens` | integer | no | prompt tokens that call wrote to a cache. |
 | `blocks` | array | yes | the turn's content, **complete and in order**. May be empty; an empty turn contributes no rows. |
+
+The token counts are what the harness recorded for that call. Stored, not used for ranking.
+`input_tokens`, `cache_read_tokens` and `cache_write_tokens` add up to the whole prompt without
+overlapping, so a harness that counts cache reads inside its input count needs them subtracted. When
+one call produced several turns, only one of them carries its counts, so a sum over turns counts
+each call once. Pick a turn with a block other than `thinking`: `--no-thinking` stores no rows for a
+turn that holds only thinking.
 
 ## The block
 
@@ -108,7 +119,8 @@ follows from that.
 A file is accepted or rejected **whole**; nothing from a rejected file is written. Rejected: a line that
 is not a JSON object, an unknown field, a missing required field, a wrong type, an unknown
 `block_type`, a `ts` that is not RFC 3339 UTC (`Z`), a `format` funes does not know, a `:` in
-`session_id` or `turn_uuid`, a `harness` outside `[a-z0-9_-]`, an empty `model`.
+`session_id` or `turn_uuid`, a `harness` outside `[a-z0-9_-]`, an empty `model`, a negative token
+count.
 
 Indexing a single file, a rejection fails the run. Indexing a directory, each file stands alone: a
 rejected file is reported with its first bad line, the run continues, the summary counts it under
@@ -135,6 +147,8 @@ Behaviour, not contract — it may evolve; the identity rule above will not.
   `tool_result` as `[tool_result <tool_name>] <text>` (`[tool_result] <text>` without a name).
 - **Splits** long rendered text into overlapping pieces; `split_idx` numbers them and `get` stitches
   them back.
+- **Repeats** a turn's fields on every row its blocks make, so count a turn once when you sum its
+  token counts.
 - **Stamps** `source_path` with the file's path and derives `workdir` and `repo` from `cwd`.
 - **Lists** a session in `sessions` by its opening text — the first `user` text block, else the first
   text block; `sketch` uses `user` / `assistant` turns where they exist.
@@ -155,7 +169,7 @@ place it inside the assistant's turn):
 
 ```json
 {"format":1,"session_id":"b3f2e0c4","turn_uuid":"t-0001","seq":0,"ts":"2026-09-18T09:41:07Z","role":"user","harness":"opencode","cwd":"/home/me/dev/x","blocks":[{"block_type":"text","text":"why does the build fail on arm64?"}]}
-{"format":1,"session_id":"b3f2e0c4","turn_uuid":"t-0002","parent_uuid":"t-0001","seq":1,"ts":"2026-09-18T09:41:12Z","role":"assistant","model":"Qwen/Qwen3.8-27B","harness":"opencode","cwd":"/home/me/dev/x","blocks":[{"block_type":"thinking","text":"check the target triple first"},{"block_type":"text","text":"Let me look at the CI config."},{"block_type":"tool_use","text":"{\"command\":\"cat .github/workflows/ci.yml\"}","tool_name":"bash","tool_use_id":"call_7"}]}
+{"format":1,"session_id":"b3f2e0c4","turn_uuid":"t-0002","parent_uuid":"t-0001","seq":1,"ts":"2026-09-18T09:41:12Z","role":"assistant","model":"Qwen/Qwen3.8-27B","input_tokens":1840,"output_tokens":96,"cache_read_tokens":12288,"harness":"opencode","cwd":"/home/me/dev/x","blocks":[{"block_type":"thinking","text":"check the target triple first"},{"block_type":"text","text":"Let me look at the CI config."},{"block_type":"tool_use","text":"{\"command\":\"cat .github/workflows/ci.yml\"}","tool_name":"bash","tool_use_id":"call_7"}]}
 {"format":1,"session_id":"b3f2e0c4","turn_uuid":"t-0003","parent_uuid":"t-0002","seq":2,"ts":"2026-09-18T09:41:13Z","role":"tool","harness":"opencode","cwd":"/home/me/dev/x","blocks":[{"block_type":"tool_result","text":"runs-on: ubuntu-latest\n…","tool_name":"bash","tool_use_id":"call_7","is_error":false}]}
 ```
 

@@ -133,6 +133,16 @@ fn validate(t: &Turn) -> Result<()> {
             bail!("model {model:?} is empty");
         }
     }
+    for (field, count) in [
+        ("input_tokens", t.input_tokens),
+        ("output_tokens", t.output_tokens),
+        ("cache_read_tokens", t.cache_read_tokens),
+        ("cache_write_tokens", t.cache_write_tokens),
+    ] {
+        if let Some(count) = count.filter(|&n| n < 0) {
+            bail!("{field} {count} is negative");
+        }
+    }
     for (i, b) in t.blocks.iter().enumerate() {
         if !BLOCK_TYPES.contains(&b.block_type.as_str()) {
             bail!("blocks[{i}].block_type {:?} is unknown", b.block_type);
@@ -212,6 +222,11 @@ mod tests {
             (r#""seq":0,"#, r#""seq":0,"extra":1,"#, "unknown field"),
             (r#""seq":0,"#, r#""seq":0,"format":2,"#, "unknown format"),
             (r#""seq":0,"#, r#""seq":0,"model":"   ","#, "model \"   \" is empty"),
+            (
+                r#""seq":0,"#,
+                r#""seq":0,"input_tokens":-1,"#,
+                "input_tokens -1 is negative",
+            ),
         ];
         for (from, to, reason) in bad {
             let line = LINE.replace(from, to);
@@ -244,6 +259,10 @@ mod tests {
             ts: "2026-09-18T09:41:07Z".into(),
             role: "assistant".into(),
             model: None,
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
             blocks: vec![Block {
                 block_type: "tool_use".into(),
                 text: "{}".into(),

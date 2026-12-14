@@ -1337,6 +1337,10 @@ mod tests {
                     model: None,
                     is_error: None,
                     cwd: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    cache_read_tokens: None,
+                    cache_write_tokens: None,
                 })
             })
             .collect();
@@ -1727,6 +1731,10 @@ mod tests {
             ts: String::new(),
             role: "tool".into(),
             model: None,
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
             blocks: vec![traces::Block {
                 block_type: "tool_result".into(),
                 text: r#"{"image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="} key=TOPSECRET"#.into(),
@@ -1758,6 +1766,10 @@ mod tests {
                 ts: String::new(),
                 role: "user".into(),
                 model: None,
+                input_tokens: None,
+                output_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
                 blocks: vec![traces::Block {
                     block_type: "text".into(),
                     text: "x".repeat(bytes),

@@ -351,7 +351,12 @@ pub fn ints<'a>(batch: &'a RecordBatch, name: &str) -> Ints<'a> {
 impl Ints<'_> {
     /// The value at `i`, 0 for a null.
     pub fn get(&self, i: usize) -> i64 {
-        self.0.filter(|c| !c.is_null(i)).map(|c| c.value(i)).unwrap_or(0)
+        self.opt(i).unwrap_or(0)
+    }
+
+    /// The value at `i`, `None` for a null.
+    pub fn opt(&self, i: usize) -> Option<i64> {
+        self.0.filter(|c| !c.is_null(i)).map(|c| c.value(i))
     }
 }
 
@@ -505,6 +510,12 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
             s("cwd"),
         );
         let (seq, block_idx, split_idx) = (n("seq"), n("block_idx"), n("split_idx"));
+        let (input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) = (
+            n("input_tokens"),
+            n("output_tokens"),
+            n("cache_read_tokens"),
+            n("cache_write_tokens"),
+        );
         let is_error = bools(b, "is_error");
         for i in 0..b.num_rows() {
             out.push(Chunk {
@@ -528,6 +539,10 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
                 model: model.opt(i).map(str::to_string),
                 is_error: is_error.opt(i),
                 cwd: cwd.opt(i).map(str::to_string),
+                input_tokens: input_tokens.opt(i),
+                output_tokens: output_tokens.opt(i),
+                cache_read_tokens: cache_read_tokens.opt(i),
+                cache_write_tokens: cache_write_tokens.opt(i),
             });
         }
     }
@@ -1059,6 +1074,10 @@ pub(crate) fn schema(model: EmbeddingModel) -> Arc<Schema> {
             utf8("model"),
             Field::new("is_error", DataType::Boolean, true),
             utf8("cwd"),
+            i64f("input_tokens"),
+            i64f("output_tokens"),
+            i64f("cache_read_tokens"),
+            i64f("cache_write_tokens"),
         ],
         HashMap::from([("embedding_model".to_string(), model.id().to_string())]),
     ))
@@ -1071,7 +1090,7 @@ pub(crate) fn build_batch(
     vectors: Option<&[Vec<f32>]>,
 ) -> Result<RecordBatch> {
     let s = |f: &dyn Fn(&chunk::Chunk) -> Option<String>| -> StringArray { chunks.iter().map(f).collect() };
-    let i = |f: &dyn Fn(&chunk::Chunk) -> i64| -> Int64Array { chunks.iter().map(|c| Some(f(c))).collect() };
+    let i = |f: &dyn Fn(&chunk::Chunk) -> Option<i64>| -> Int64Array { chunks.iter().map(f).collect() };
     let b = |f: &dyn Fn(&chunk::Chunk) -> Option<bool>| -> BooleanArray { chunks.iter().map(f).collect() };
     let vector = match vectors {
         Some(vectors) => vector_array(vectors),
@@ -1089,14 +1108,14 @@ pub(crate) fn build_batch(
             Arc::new(s(&|c| Some(c.workdir.clone()))),
             Arc::new(s(&|c| Some(c.turn_uuid.clone()))),
             Arc::new(s(&|c| c.parent_uuid.clone())),
-            Arc::new(i(&|c| c.seq)),
+            Arc::new(i(&|c| Some(c.seq))),
             Arc::new(s(&|c| Some(c.ts.clone()))),
             Arc::new(s(&|c| Some(c.role.clone()))),
             Arc::new(s(&|c| Some(c.block_type.clone()))),
             Arc::new(s(&|c| c.tool_name.clone())),
             Arc::new(s(&|c| Some(c.source_path.clone()))),
-            Arc::new(i(&|c| c.block_idx)),
-            Arc::new(i(&|c| c.split_idx)),
+            Arc::new(i(&|c| Some(c.block_idx))),
+            Arc::new(i(&|c| Some(c.split_idx))),
             Arc::new(vector),
             Arc::new(s(&|c| Some(c.harness.clone()))),
             Arc::new(s(&|c| Some(c.repo.clone()))),
@@ -1104,6 +1123,10 @@ pub(crate) fn build_batch(
             Arc::new(s(&|c| c.model.clone())),
             Arc::new(b(&|c| c.is_error)),
             Arc::new(s(&|c| c.cwd.clone())),
+            Arc::new(i(&|c| c.input_tokens)),
+            Arc::new(i(&|c| c.output_tokens)),
+            Arc::new(i(&|c| c.cache_read_tokens)),
+            Arc::new(i(&|c| c.cache_write_tokens)),
         ],
     )?)
 }
@@ -1186,6 +1209,10 @@ mod tests {
                 ts: "2026-01-01T00:00:00Z".into(),
                 role: "assistant".into(),
                 model: None,
+                input_tokens: None,
+                output_tokens: None,
+                cache_read_tokens: None,
+                cache_write_tokens: None,
                 blocks: vec![Block {
                     block_type: "text".into(),
                     text: format!("turn {i} about parsing transcripts and lance indexing"),
@@ -2217,6 +2244,10 @@ mod tests {
                 "model",
                 "is_error",
                 "cwd",
+                "input_tokens",
+                "output_tokens",
+                "cache_read_tokens",
+                "cache_write_tokens",
             ]
         );
     }
@@ -2227,9 +2258,18 @@ mod tests {
         let uri = table_uri(dir.path());
         let mut ds = create(&uri, embedded(&turns(0, 2))).await.unwrap();
         build_indexes(&mut ds, |_| {}).await.unwrap();
-        ds.drop_columns(&["tool_use_id", "model", "is_error", "cwd"])
-            .await
-            .unwrap();
+        ds.drop_columns(&[
+            "tool_use_id",
+            "model",
+            "is_error",
+            "cwd",
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+        ])
+        .await
+        .unwrap();
         assert!(!has_column(&ds, "tool_use_id"));
 
         let old_batches = scan_rows(&ds, &[], None, None).await.unwrap();
@@ -2239,6 +2279,7 @@ mod tests {
         assert_eq!(old_chunks[0].model, None);
         assert_eq!(old_chunks[0].is_error, None);
         assert_eq!(old_chunks[0].cwd, None);
+        assert_eq!(old_chunks[0].output_tokens, None);
         assert_eq!(scan_chunks(&ds, None).await.unwrap()[0].cwd, None);
         let padded = restamped(&schema(model::ENGLISH), old_batches).unwrap();
         assert_eq!(padded[0].num_columns(), schema(model::ENGLISH).fields().len());
@@ -2246,6 +2287,9 @@ mod tests {
         let mut v2 = turns(2, 1);
         v2[0].model = Some("Qwen/Qwen3.8-27B".into());
         v2[0].cwd = Some("/home/me/llama.cpp".into());
+        v2[0].input_tokens = Some(2);
+        v2[0].output_tokens = Some(847);
+        v2[0].cache_read_tokens = Some(155_350);
         v2[0].blocks = vec![Block {
             block_type: "tool_result".into(),
             text: "Exit code 1".into(),
@@ -2262,6 +2306,10 @@ mod tests {
         assert_eq!(all[2].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
         assert_eq!(all[2].is_error, Some(true));
         assert_eq!(all[2].cwd.as_deref(), Some("/home/me/llama.cpp"));
+        assert_eq!(all[2].input_tokens, Some(2));
+        assert_eq!(all[2].output_tokens, Some(847));
+        assert_eq!(all[2].cache_read_tokens, Some(155_350));
+        assert_eq!(all[2].cache_write_tokens, None);
         assert!(sub_index_counts(&ds).await.unwrap().contains_key(FTS_INDEX));
     }
 
@@ -2274,6 +2322,7 @@ mod tests {
         first[0].blocks[0].tool_use_id = Some("call_1".into());
         first[0].blocks[0].is_error = Some(false);
         first[0].cwd = Some("/home/me/llama.cpp".into());
+        first[0].output_tokens = Some(847);
         let mut ds = create(&uri, embedded(&first)).await.unwrap();
         build_indexes(&mut ds, |_| {}).await.unwrap();
 
@@ -2294,9 +2343,11 @@ mod tests {
         assert_eq!(rows[0].tool_use_id.as_deref(), Some("call_1"));
         assert_eq!(rows[0].is_error, Some(false));
         assert_eq!(rows[0].cwd.as_deref(), Some("/home/me/llama.cpp"));
+        assert_eq!(rows[0].output_tokens, Some(847));
         assert_eq!(rows[2].model, None);
         assert_eq!(rows[2].tool_use_id, None);
         assert_eq!(rows[2].is_error, None);
         assert_eq!(rows[2].cwd, None);
+        assert_eq!(rows[2].output_tokens, None);
     }
 }

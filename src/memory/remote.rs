@@ -1254,6 +1254,10 @@ mod tests {
             ts: "2026-01-01T00:00:00Z".into(),
             role: "tool".into(),
             model: model.map(str::to_string),
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
             blocks: vec![crate::traces::Block {
                 block_type: "tool_result".into(),
                 text: format!("output {seq}"),
@@ -1274,14 +1278,25 @@ mod tests {
         let mut base = Dataset::write(RecordBatchIterator::new([Ok(first)], dataset::schema(bge)), uri, None)
             .await
             .unwrap();
-        base.drop_columns(&["tool_use_id", "model", "is_error", "cwd"])
-            .await
-            .unwrap();
+        base.drop_columns(&[
+            "tool_use_id",
+            "model",
+            "is_error",
+            "cwd",
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+        ])
+        .await
+        .unwrap();
         let before = objects(store.inner.as_ref()).await;
 
         let (mut ds, wrapper) = open_capturing(uri, HashMap::new()).await.unwrap();
         let schema = dataset::schema(bge);
-        let second = batch_of(turn(1, Some("Qwen/Qwen3.8-27B"), Some("c1"), Some(true)));
+        let mut reply = turn(1, Some("Qwen/Qwen3.8-27B"), Some("c1"), Some(true));
+        reply.output_tokens = Some(847);
+        let second = batch_of(reply);
         dataset::ensure_columns(&mut ds, &schema).await.unwrap();
         ds.append(RecordBatchIterator::new([Ok(second)], schema), None)
             .await
@@ -1298,6 +1313,8 @@ mod tests {
         assert_eq!(rows[1].tool_use_id.as_deref(), Some("c1"));
         assert_eq!(rows[1].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
         assert_eq!(rows[1].is_error, Some(true));
+        assert_eq!(rows[0].output_tokens, None);
+        assert_eq!(rows[1].output_tokens, Some(847));
     }
 
     #[test]
