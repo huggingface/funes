@@ -28,6 +28,10 @@ pub struct Turn {
     pub role: String,
     pub model: Option<String>,
     pub cwd: Option<String>,
+    pub input_tokens: Option<i64>,
+    pub output_tokens: Option<i64>,
+    pub cache_read_tokens: Option<i64>,
+    pub cache_write_tokens: Option<i64>,
     pub blocks: Vec<Block>,
 }
 
@@ -50,6 +54,8 @@ impl SkipReason {
 }
 
 /// Result of converting one session's turns to ATIF.
+// A transient return value, never stored in bulk, so the size gap is fine.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Exported(Trajectory),
@@ -62,6 +68,8 @@ pub struct Trajectory {
     pub session_id: String,
     pub agent: Agent,
     pub steps: Vec<Step>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub final_metrics: Option<FinalMetrics>,
     pub extra: TrajectoryExtra,
 }
 
@@ -97,6 +105,43 @@ pub struct Step {
     pub tool_calls: Option<Vec<ToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observation: Option<Observation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<Metrics>,
+}
+
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Metrics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub completion_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra: Option<MetricsExtra>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct MetricsExtra {
+    pub cache_write_tokens: i64,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct FinalMetrics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_prompt_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_completion_tokens: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_cached_tokens: Option<i64>,
+    pub total_steps: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extra: Option<FinalMetricsExtra>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct FinalMetricsExtra {
+    pub total_cache_write_tokens: i64,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -143,6 +188,10 @@ pub fn turns_from_chunks(chunks: &[Chunk]) -> (String, Vec<Turn>) {
                 role: head.role.clone(),
                 model: head.model.clone(),
                 cwd: head.cwd.clone(),
+                input_tokens: head.input_tokens,
+                output_tokens: head.output_tokens,
+                cache_read_tokens: head.cache_read_tokens,
+                cache_write_tokens: head.cache_write_tokens,
                 blocks: Vec::new(),
             });
         if turn.model.is_none() {
@@ -151,6 +200,10 @@ pub fn turns_from_chunks(chunks: &[Chunk]) -> (String, Vec<Turn>) {
         if turn.cwd.is_none() {
             turn.cwd = head.cwd.clone();
         }
+        turn.input_tokens = turn.input_tokens.or(head.input_tokens);
+        turn.output_tokens = turn.output_tokens.or(head.output_tokens);
+        turn.cache_read_tokens = turn.cache_read_tokens.or(head.cache_read_tokens);
+        turn.cache_write_tokens = turn.cache_write_tokens.or(head.cache_write_tokens);
         turn.blocks.push(Block {
             block_idx: head.block_idx,
             block_type: head.block_type.clone(),
@@ -215,6 +268,7 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
                             reasoning_content: None,
                             tool_calls: None,
                             observation: None,
+                            metrics: None,
                         });
                         responding = true;
                     }
@@ -243,6 +297,7 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
                             _ => {}
                         }
                     }
+                    add_counts(&mut step.metrics, turn);
                 }
                 for block in turn.blocks.iter().filter(|b| b.block_type == "tool_result") {
                     responding = false;
@@ -276,6 +331,7 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
                         reasoning_content: None,
                         tool_calls: None,
                         observation: None,
+                        metrics: None,
                     });
                 }
             }
@@ -299,6 +355,7 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
     } else {
         harness.to_string()
     };
+    let final_metrics = totals(&steps);
     Outcome::Exported(Trajectory {
         schema_version: SCHEMA_VERSION,
         session_id: session_id.to_string(),
@@ -308,6 +365,7 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
             model_name: last_model,
         },
         steps,
+        final_metrics,
         extra: TrajectoryExtra {
             source_ref,
             cwd,
@@ -369,6 +427,40 @@ fn push_observation(step: &mut Step, source_call_id: String, content: String, ex
         });
 }
 
+fn add_counts(metrics: &mut Option<Metrics>, turn: &Turn) {
+    let prompt = sum([turn.input_tokens, turn.cache_read_tokens, turn.cache_write_tokens]);
+    if prompt.is_none() && turn.output_tokens.is_none() {
+        return;
+    }
+    let m = metrics.get_or_insert_with(Metrics::default);
+    m.prompt_tokens = sum([m.prompt_tokens, prompt]);
+    m.completion_tokens = sum([m.completion_tokens, turn.output_tokens]);
+    m.cached_tokens = sum([m.cached_tokens, turn.cache_read_tokens]);
+    m.extra = sum([m.extra.as_ref().map(|e| e.cache_write_tokens), turn.cache_write_tokens])
+        .map(|cache_write_tokens| MetricsExtra { cache_write_tokens });
+}
+
+fn totals(steps: &[Step]) -> Option<FinalMetrics> {
+    let metrics: Vec<&Metrics> = steps.iter().filter_map(|s| s.metrics.as_ref()).collect();
+    if metrics.is_empty() {
+        return None;
+    }
+    let written = sum(metrics.iter().map(|m| m.extra.as_ref().map(|e| e.cache_write_tokens)));
+    Some(FinalMetrics {
+        total_prompt_tokens: sum(metrics.iter().map(|m| m.prompt_tokens)),
+        total_completion_tokens: sum(metrics.iter().map(|m| m.completion_tokens)),
+        total_cached_tokens: sum(metrics.iter().map(|m| m.cached_tokens)),
+        total_steps: steps.len(),
+        extra: written.map(|total_cache_write_tokens| FinalMetricsExtra {
+            total_cache_write_tokens,
+        }),
+    })
+}
+
+fn sum(counts: impl IntoIterator<Item = Option<i64>>) -> Option<i64> {
+    counts.into_iter().flatten().reduce(i64::saturating_add)
+}
+
 fn parse_arguments(raw: &str) -> Map<String, Value> {
     match serde_json::from_str::<Value>(raw) {
         Ok(Value::Object(map)) => map,
@@ -409,6 +501,10 @@ mod tests {
             role: role.into(),
             model: None,
             cwd: None,
+            input_tokens: None,
+            output_tokens: None,
+            cache_read_tokens: None,
+            cache_write_tokens: None,
             blocks,
         }
     }
@@ -583,6 +679,73 @@ mod tests {
         assert_eq!(results, [("t3:0", "README.md"), ("t4:0", "# funes")]);
         assert_eq!(traj.steps[2].message, "A README.");
         assert_eq!(traj.extra.orphan_results, 0);
+    }
+
+    #[test]
+    fn sums_token_counts_into_step_metrics_and_final_metrics() {
+        let usr = turn(0, "user", vec![block(0, "text", "Fix calc.py")]);
+        // Indexed before the token columns existed.
+        let ask = turn(1, "assistant", vec![block(0, "text", "Which test fails?")]);
+        let answer = turn(2, "user", vec![block(0, "text", "test_add")]);
+        // One response written as a thinking turn and a call turn, its counts on the call turn.
+        let think = turn(3, "assistant", vec![block(0, "thinking", "Read calc.py first.")]);
+        let mut read = block(0, "tool_use", r#"{"path":"calc.py"}"#);
+        read.tool_name = Some("read".into());
+        let mut call = turn(4, "assistant", vec![read]);
+        call.input_tokens = Some(2);
+        call.output_tokens = Some(847);
+        call.cache_read_tokens = Some(155_350);
+        call.cache_write_tokens = Some(3_814);
+        let mut out = block(0, "tool_result", "def add(a, b): return a - b");
+        out.tool_name = Some("read".into());
+        let res = turn(5, "tool", vec![out]);
+        let mut fixed = turn(6, "assistant", vec![block(0, "text", "Fixed.")]);
+        fixed.input_tokens = Some(10);
+        fixed.output_tokens = Some(20);
+        fixed.cache_read_tokens = Some(1_000);
+
+        let Outcome::Exported(traj) = build_trajectory(
+            "s5",
+            "claude",
+            "local:s5".into(),
+            &[usr.clone(), ask.clone(), answer, think, call, res, fixed],
+        ) else {
+            panic!("expected exported trajectory");
+        };
+
+        assert_eq!(
+            traj.steps.iter().map(|s| s.source).collect::<Vec<_>>(),
+            ["user", "agent", "user", "agent", "agent"]
+        );
+        assert_eq!(traj.steps[1].metrics, None);
+        assert_eq!(
+            json!(traj.steps[3].metrics),
+            json!({
+                "prompt_tokens": 159_166,
+                "completion_tokens": 847,
+                "cached_tokens": 155_350,
+                "extra": {"cache_write_tokens": 3_814}
+            })
+        );
+        assert_eq!(
+            json!(traj.steps[4].metrics),
+            json!({"prompt_tokens": 1_010, "completion_tokens": 20, "cached_tokens": 1_000})
+        );
+        assert_eq!(
+            json!(traj.final_metrics),
+            json!({
+                "total_prompt_tokens": 160_176,
+                "total_completion_tokens": 867,
+                "total_cached_tokens": 156_350,
+                "total_steps": 5,
+                "extra": {"total_cache_write_tokens": 3_814}
+            })
+        );
+
+        let Outcome::Exported(uncounted) = build_trajectory("s6", "claude", "local:s6".into(), &[usr, ask]) else {
+            panic!("expected exported trajectory");
+        };
+        assert_eq!(uncounted.final_metrics, None);
     }
 
     #[test]

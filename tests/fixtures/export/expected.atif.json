@@ -51,6 +51,14 @@
             }
           }
         ]
+      },
+      "metrics": {
+        "prompt_tokens": 1852,
+        "completion_tokens": 96,
+        "cached_tokens": 0,
+        "extra": {
+          "cache_write_tokens": 1840
+        }
       }
     },
     {
@@ -88,6 +96,14 @@
             "content": "1 passed"
           }
         ]
+      },
+      "metrics": {
+        "prompt_tokens": 2060,
+        "completion_tokens": 64,
+        "cached_tokens": 1840,
+        "extra": {
+          "cache_write_tokens": 212
+        }
       }
     },
     {
@@ -95,9 +111,26 @@
       "timestamp": "2026-12-08T08:00:15Z",
       "source": "agent",
       "model_name": "Qwen/Qwen3.8-27B",
-      "message": "Fixed add() and verified pytest passes."
+      "message": "Fixed add() and verified pytest passes.",
+      "metrics": {
+        "prompt_tokens": 2208,
+        "completion_tokens": 18,
+        "cached_tokens": 2052,
+        "extra": {
+          "cache_write_tokens": 150
+        }
+      }
     }
   ],
+  "final_metrics": {
+    "total_prompt_tokens": 6120,
+    "total_completion_tokens": 178,
+    "total_cached_tokens": 3892,
+    "total_steps": 4,
+    "extra": {
+      "total_cache_write_tokens": 2202
+    }
+  },
   "extra": {
     "source_ref": "local:calc-fix",
     "cwd": "/app",

@@ -45,6 +45,15 @@ You can validate any exported file with Harbor's CLI validator:
 python -m harbor.utils.trajectory_validator ./trajectories/<session_id>.json
 ```
 
+## Token counts
+
+An agent step's `metrics` adds up the [token counts](funes-jsonl.md#the-turn) of the model calls
+behind it. `prompt_tokens` counts their input, cache read and cache write tokens together,
+`cached_tokens` the cache reads alone, `completion_tokens` the output, and
+`extra.cache_write_tokens` the cache writes. `final_metrics` totals each count over the steps that
+carry it, and its `total_steps` counts every step. A step whose turns carry no counts has no
+`metrics`, and a session with none has no `final_metrics`.
+
 ## What a trajectory can lack
 
 An exported file is rebuilt from what the memory stores, not from the agent's raw log:
@@ -57,10 +66,10 @@ An exported file is rebuilt from what the memory stores, not from the agent's ra
 - **Excluded thinking:** `reasoning_content` is absent when the memory was indexed with
   `--no-thinking`.
 - **Turns indexed before these columns existed:** older rows lack `cwd`, `model_name`, `is_error`,
-  and real tool call ids (their tool results pair with calls in order within the step, under
-  synthetic ids). Re-indexing into the same memory skips chunks it already holds, so older sessions
-  gain these fields only in a memory rebuilt from the agents' original session logs.
-- **Fields funes never stored:** token counts (`metrics`, `final_metrics`), tool JSON schemas
+  token counts, and real tool call ids (their tool results pair with calls in order within the
+  step, under synthetic ids). Re-indexing into the same memory skips chunks it already holds, so
+  older sessions gain these fields only in a memory rebuilt from the agents' original session logs.
+- **Fields funes never stored:** costs (`cost_usd`, `total_cost_usd`), tool JSON schemas
   (`tool_definitions`), and the harness version (`agent.version` is `"unknown"`).
 
 ## See also
