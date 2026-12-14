@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 static HOME: Mutex<()> = Mutex::const_new(());
 
 /// Every stored column but `source_path` and the vector.
-const COLS: [&str; 19] = [
+const COLS: [&str; 23] = [
     "id",
     "text",
     "session_id",
@@ -39,6 +39,10 @@ const COLS: [&str; 19] = [
     "model",
     "is_error",
     "cwd",
+    "prompt_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
 ];
 
 fn fixture(name: &str) -> PathBuf {
