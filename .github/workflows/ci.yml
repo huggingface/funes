@@ -27,9 +27,9 @@ permissions: {}
 
 jobs:
   # One leg per OS funes ships on: a run proves only the OS it ran on, the dependencies having
-  # per-platform code paths and funes its own (faer on Linux and Windows, Accelerate and the
-  # metal backend on macOS; the home, the registry and the update on Windows). macos-15 is the
-  # first whose MPSGraph has the fused attention the metal backend needs.
+  # per-platform code paths and funes its own (faer on Linux and Windows, the cuda backend on
+  # Linux, Accelerate and the metal backend on macOS; the home, the registry and the update on
+  # Windows). macos-15 is the first whose MPSGraph has the fused attention the metal backend needs.
   lint-test:
     permissions:
       contents: read

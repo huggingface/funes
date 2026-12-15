@@ -75,8 +75,11 @@ cargo test              # downloads the embedder and reranker weights on the fir
 Inference (embedding and reranking) runs on a built-in backend: Accelerate on macOS, pure Rust on
 Linux and Windows. So the default build needs no ML runtime, and runs on any glibc 2.35 or later
 (Ubuntu 22.04). On macOS 15 or later, indexing and recall run their models on the GPU through
-Metal, and fall back to the CPU where no GPU starts. An ONNX Runtime backend is available as an
-option:
+Metal, and fall back to the CPU where no GPU starts. On Linux, they run on an NVIDIA GPU (a T4 or
+newer) where its driver and cuBLAS 12 or 13 are installed, as in NVIDIA's `cuda` runtime images,
+and on the CPU otherwise, or with `CUDA_VISIBLE_DEVICES=` set empty. funes loads the driver and
+cuBLAS when it starts its models, so building it needs no CUDA toolkit. An ONNX Runtime backend is
+available as an option:
 
 ```bash
 cargo build --release --no-default-features --features onnx   # ONNX backend instead

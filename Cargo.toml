@@ -64,8 +64,15 @@ objc2-metal-performance-shaders = { version = "0.3", optional = true }
 objc2-metal-performance-shaders-graph = { version = "0.3", optional = true }  # the GPU encoders' graphs
 half = { version = "2", optional = true }  # fp16 weights for the GPU
 
+# The `cuda` backend's bindings to the CUDA driver and cuBLAS, and its weight format. Both libraries
+# are loaded when a GPU is first asked for (dynamic-loading), so a build needs no CUDA toolkit and
+# its binary runs where they are missing. The 13.0 bindings look for cuBLAS 13 and then 12.
+[target.'cfg(target_os = "linux")'.dependencies]
+cudarc = { version = "0.19", optional = true, default-features = false, features = ["std", "driver", "cublas", "nvrtc", "dynamic-loading", "cuda-13000", "f16"] }  # nvrtc: only for its Ptx type, nothing is compiled at run time
+half = { version = "2", optional = true }  # fp16 weights for the GPU
+
 [features]
-default = ["blas", "metal"]
+default = ["blas", "metal", "cuda"]
 # BLAS inference backend (src/inference/blas.rs), the default: macOS wires it to Accelerate (see build.rs),
 # Linux and Windows to faer + a polynomial exp.
 blas = ["dep:tokenizers", "dep:safetensors", "dep:faer", "dep:multiversion"]
@@ -80,6 +87,9 @@ metal = [
     "dep:objc2-metal-performance-shaders-graph",
     "dep:half",
 ]
+# The embedder and the reranker on an NVIDIA GPU (src/inference/cuda.rs), Linux only (a no-op
+# elsewhere). Like `metal`, they reuse the BLAS backend's loaders, and its CPU forwards for small calls.
+cuda = ["blas", "dep:cudarc", "dep:half"]
 # ONNX inference backend (fastembed/ort). When both backends are compiled in, `blas` is the one
 # funes runs, and the ONNX types are the reference score_models measures it against.
 onnx = ["dep:fastembed"]
