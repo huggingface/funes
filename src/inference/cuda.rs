@@ -420,6 +420,10 @@ impl Drop for Device {
 fn own_context() -> Result<Arc<CudaContext>> {
     driver::init()?;
     let device = driver::device::get(0)?;
+    // `from_raw_context` reads this before it owns the context. Read here first, before the context
+    // exists, so that the wrapper fails only once it owns the context, which it then destroys.
+    let pools = sys::CUdevice_attribute_enum::CU_DEVICE_ATTRIBUTE_MEMORY_POOLS_SUPPORTED;
+    unsafe { driver::device::get_attribute(device, pools) }?;
     // cuCtxCreate_v2, which every driver keeps for the binaries built against it. cudarc's CUDA 13
     // bindings have only v4 (its `new_non_primary`), which drivers older than CUDA 12.5 lack.
     type Create = unsafe extern "C" fn(*mut sys::CUcontext, c_uint, sys::CUdevice) -> sys::CUresult;
@@ -428,10 +432,7 @@ fn own_context() -> Result<Arc<CudaContext>> {
     let mut raw = std::ptr::null_mut();
     unsafe { create(&mut raw, 0, device) }.result()?;
     // SAFETY: a context just created on `device`, handed over whole.
-    let ctx = unsafe { CudaContext::from_raw_context(0, device, raw) }.inspect_err(|_| {
-        // SAFETY: the context was not handed over.
-        unsafe { sys::cuCtxDestroy_v2(raw) };
-    })?;
+    let ctx = unsafe { CudaContext::from_raw_context(0, device, raw) }?;
     Ok(ctx)
 }
 
