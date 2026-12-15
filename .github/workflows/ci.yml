@@ -34,12 +34,18 @@ jobs:
     permissions:
       contents: read
     name: Lint & Unit Tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    strategy:
+    strategy: &platforms
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        include:
+          - os: linux
+            runner: { group: aws-general-8-plus }
+          - os: macos-15
+            runner: macos-15
+          - os: windows-latest
+            runner: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -146,15 +152,11 @@ jobs:
   # Windows has. No toolchain here — the script is all this job needs.
   installer-test:
     name: Installer (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        # macos-15 is the runner release.yml builds the darwin asset on.
-        os: [ubuntu-latest, macos-15, windows-latest]
+    strategy: *platforms
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -173,12 +175,9 @@ jobs:
     permissions:
       contents: read
     name: Integration Test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+    strategy: *platforms
     env:
       # The push round-trip test awaits one large combined future (embed + Xet upload + lance);
       # it overflows the default ~2 MB test-thread stack under the CI toolchain. Give it headroom.
@@ -282,7 +281,8 @@ jobs:
       contents: read
     name: ONNX Variant (merge only)
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on:
+      group: aws-general-8-plus
     needs: lint-test
     timeout-minutes: 45
     env:
