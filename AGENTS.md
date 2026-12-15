@@ -75,8 +75,9 @@ and on Windows, macOS with the faer seam compiled out and the other two with Acc
 `onnx` on Linux: so also run `cargo clippy --all-targets --no-default-features --features onnx`
 before calling work done. CI's runners have no NVIDIA GPU, so `cuda`'s GPU tests skip there:
 run `cargo test --lib cuda -- --nocapture` on a GPU host after changing it.
-`cargo run --release --features onnx --example score_models` scores `blas` and `metal` against
-`onnx`, and `cargo run --release --example bench_models -- --backend <blas|metal>` times one of them.
+`cargo run --release --features onnx --example score_models` scores `blas` and the GPU backend
+against `onnx`, and `cargo run --release --example bench_models -- --backend <blas|metal|cuda>`
+times one of them.
 
 funes runs on Windows as on Unix, and CI proves only the OS a leg ran on. The user's home is
 `home::user()`, never `$HOME`, which Windows does not set. A path that leaves the process for the
