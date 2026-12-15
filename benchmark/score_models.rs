@@ -1,7 +1,7 @@
 //! Score funes's inference backends against ONNX Runtime running each model's ONNX export: how
-//! closely the CPU forwards (`blas`) and, in a macOS build, the GPU forwards (`metal`) reproduce its
-//! embeddings and its reranker scores, over the workloads `bench_models` times. ONNX is the
-//! reference, so the example needs it compiled in:
+//! closely the CPU forwards (`blas`) and the GPU forwards (`metal` in a macOS build, `cuda` in a
+//! Linux one) reproduce its embeddings and its reranker scores, over the workloads `bench_models`
+//! times. ONNX is the reference, so the example needs it compiled in:
 //!
 //! ```text
 //! cargo run --release --features onnx --example score_models
@@ -41,6 +41,12 @@ fn backends(model: EmbeddingModel) -> Result<Vec<Backend>> {
             "metal",
             Box::new(funes::inference::metal::MetalEmbedder::new(model)?) as Box<dyn Embedder>,
             Box::new(funes::inference::metal::MetalReranker::new()?) as Box<dyn Reranker>,
+        ),
+        #[cfg(all(feature = "cuda", target_os = "linux"))]
+        (
+            "cuda",
+            Box::new(funes::inference::cuda::CudaEmbedder::new(model)?) as Box<dyn Embedder>,
+            Box::new(funes::inference::cuda::CudaReranker::new()?) as Box<dyn Reranker>,
         ),
     ])
 }

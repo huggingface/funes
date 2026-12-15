@@ -105,7 +105,7 @@ path = "benchmark/bench_recall.rs"
 name = "bench_index"
 path = "benchmark/bench_index.rs"
 
-# Time the embedder and the reranker on one backend, blas or, in a macOS build, metal:
+# Time the embedder and the reranker on one backend: blas, metal in a macOS build, cuda in a Linux one:
 #   cargo run --release --example bench_models -- --backend metal
 [[example]]
 name = "bench_models"

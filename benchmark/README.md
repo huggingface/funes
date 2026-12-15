@@ -116,9 +116,9 @@ the compaction to merge, then the time the end of the run took.
 ## `bench_models` — embedding and reranking time
 
 `bench_models.rs` times funes's embedder and reranker (gte-reranker-modernbert-base) on one
-backend: `--backend blas`, the default, runs the CPU forwards every build carries, and
-`--backend metal` the GPU forwards of a macOS build. `--model` names the embedding model,
-`BAAI/bge-small-en-v1.5` when omitted.
+backend: `--backend blas`, the default, runs the CPU forwards every build carries,
+`--backend metal` the GPU forwards of a macOS build, and `--backend cuda` those of a Linux build.
+`--model` names the embedding model, `BAAI/bge-small-en-v1.5` when omitted.
 
 ```sh
 cargo run --release --example bench_models -- --backend metal
@@ -146,8 +146,8 @@ Edit the query or the workloads when investigating a particular regression.
 ## `score_models` — the backends against ONNX
 
 `score_models.rs` measures how closely funes's backends reproduce ONNX Runtime running each model's
-ONNX export: the CPU forwards (`blas`) and, in a macOS build, the GPU forwards (`metal`), over the
-same seven workloads. ONNX is the reference, so the example needs it compiled in:
+ONNX export: the CPU forwards (`blas`) and the GPU forwards (`metal` in a macOS build, `cuda` in a
+Linux one), over the same seven workloads. ONNX is the reference, so the example needs it compiled in:
 
 ```sh
 cargo run --release --features onnx --example score_models
