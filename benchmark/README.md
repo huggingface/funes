@@ -147,7 +147,8 @@ Edit the query or the workloads when investigating a particular regression.
 
 `score_models.rs` measures how closely funes's backends reproduce ONNX Runtime running each model's
 ONNX export: the CPU forwards (`blas`) and the GPU forwards (`metal` in a macOS build, `cuda` in a
-Linux one), over the same seven workloads. ONNX is the reference, so the example needs it compiled in:
+Linux one with a GPU), over the same seven workloads. ONNX is the reference, so the example needs
+it compiled in:
 
 ```sh
 cargo run --release --features onnx --example score_models

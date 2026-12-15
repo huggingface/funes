@@ -1,7 +1,7 @@
 //! Score funes's inference backends against ONNX Runtime running each model's ONNX export: how
 //! closely the CPU forwards (`blas`) and the GPU forwards (`metal` in a macOS build, `cuda` in a
-//! Linux one) reproduce its embeddings and its reranker scores, over the workloads `bench_models`
-//! times. ONNX is the reference, so the example needs it compiled in:
+//! Linux one with a GPU) reproduce its embeddings and its reranker scores, over the workloads
+//! `bench_models` times. ONNX is the reference, so the example needs it compiled in:
 //!
 //! ```text
 //! cargo run --release --features onnx --example score_models
@@ -30,7 +30,7 @@ type Backend = (&'static str, Box<dyn Embedder>, Box<dyn Reranker>);
 /// The backends compiled in besides ONNX.
 #[cfg(feature = "blas")]
 fn backends(model: EmbeddingModel) -> Result<Vec<Backend>> {
-    Ok(vec![
+    let backends = vec![
         (
             "blas",
             Box::new(funes::inference::blas::BlasEmbedder::new(model)?) as Box<dyn Embedder>,
@@ -42,13 +42,26 @@ fn backends(model: EmbeddingModel) -> Result<Vec<Backend>> {
             Box::new(funes::inference::metal::MetalEmbedder::new(model)?) as Box<dyn Embedder>,
             Box::new(funes::inference::metal::MetalReranker::new()?) as Box<dyn Reranker>,
         ),
-        #[cfg(all(feature = "cuda", target_os = "linux"))]
-        (
+    ];
+    #[cfg(all(feature = "cuda", target_os = "linux"))]
+    let backends = backends.into_iter().chain(cuda(model)).collect();
+    Ok(backends)
+}
+
+/// The cuda backend, where a GPU starts. Every Linux build has cuda, GPU or not, so a GPU that
+/// does not start leaves a note, and the other backends are scored without it.
+#[cfg(all(feature = "cuda", target_os = "linux"))]
+fn cuda(model: EmbeddingModel) -> Option<Backend> {
+    let start = || -> Result<Backend> {
+        Ok((
             "cuda",
             Box::new(funes::inference::cuda::CudaEmbedder::new(model)?) as Box<dyn Embedder>,
             Box::new(funes::inference::cuda::CudaReranker::new()?) as Box<dyn Reranker>,
-        ),
-    ])
+        ))
+    };
+    start()
+        .inspect_err(|e| eprintln!("note: cuda not scored, the GPU is unavailable: {e:#}"))
+        .ok()
 }
 
 /// A build with ONNX alone has no other backend to score.
