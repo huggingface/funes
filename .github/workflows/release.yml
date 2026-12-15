@@ -14,6 +14,7 @@ on:
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - "scripts/install-rustup.sh"
       - "scripts/install.sh"
       - "scripts/install.ps1"
       - ".github/workflows/release.yml"
@@ -149,12 +150,8 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The bare container has no rustup. Bash runs with pipefail so a failed download fails this step.
       - name: Install rustup
-        shell: bash
-        run: |
-          curl --proto '=https' --tlsv1.2 --retry 10 --retry-connrefused --location --silent --show-error --fail https://sh.rustup.rs | sh -s -- --default-toolchain none -y
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        run: sh scripts/install-rustup.sh
 
       - name: Install Rust from rust-toolchain.toml
         run: |
