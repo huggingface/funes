@@ -2,7 +2,8 @@
 //! [`modernbert`]. Their matmuls run on cuBLAS, and everything else in the kernels of `kernels.cu`.
 //! This module holds what both share: the device and its stream, cuBLAS, the kernels, the buffers
 //! resident on the GPU, and a GPU's bring-up and fallback. Linux only: [`super::embedder`] and
-//! [`super::reranker`] fall back to the CPU forward wherever the GPU cannot start.
+//! [`super::reranker`] fall back to the CPU forward wherever the GPU cannot start. An encoder holds
+//! a context of its own, so dropping it gives the GPU back all it took.
 //!
 //! Nothing of CUDA is linked. The driver and cuBLAS are loaded when a GPU is first asked for, so
 //! one binary runs with or without them. The kernels come as PTX for sm_75 (the T4), the oldest
@@ -17,12 +18,13 @@
 mod bert;
 mod modernbert;
 
+use std::ffi::c_uint;
 use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
 use cudarc::cublas::sys::{cublasComputeType_t, cublasGemmAlgo_t, cublasOperation_t, cudaDataType};
 use cudarc::cublas::{result as blas, CudaBlas};
-use cudarc::driver::sys::cudaError_enum;
+use cudarc::driver::sys::{self, cudaError_enum};
 use cudarc::driver::{
     result as driver, CudaContext, CudaFunction, CudaSlice, CudaStream, DevicePtr, DeviceRepr, LaunchConfig,
     PushKernelArg, ValidAsZeroBits,
@@ -90,14 +92,14 @@ enum Out {
 }
 
 impl Device {
-    /// The first GPU, with cuBLAS and the kernels loaded. Fails where cuBLAS is missing, or the
-    /// driver refuses the kernels.
+    /// The first GPU, in a context of its own (see [`own_context`]), with cuBLAS and the kernels
+    /// loaded. Fails where cuBLAS is missing, or the driver refuses the kernels.
     fn new() -> Result<Self> {
         // cudarc panics where a library it loads is missing: ask first.
         if !unsafe { cudarc::cublas::sys::is_culib_present() } {
             anyhow::bail!("no cuBLAS (libcublas.so.13 or libcublas.so.12) on the library path");
         }
-        let ctx = CudaContext::new(0).context("starting GPU 0")?;
+        let ctx = own_context().context("starting GPU 0")?;
         // One stream, so nothing to synchronize between streams: buffers need no events.
         // SAFETY: nothing is allocated yet.
         unsafe { ctx.disable_event_tracking() };
@@ -389,6 +391,35 @@ impl Device {
         unsafe { call.launch(cfg) }?;
         Ok(())
     }
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        // An encoder may be dropped on another thread than the one that ran it. cuBLAS's teardown,
+        // and the frees of the encoder's buffers after it, need the context current there.
+        let _ = self.ctx.bind_to_thread();
+    }
+}
+
+/// A new context on the first GPU, destroyed with its last holder, which frees all the GPU memory
+/// it took. The device's primary context stays alive once cuBLAS has started on it, and keeps about
+/// 250 MiB after the encoder is gone.
+fn own_context() -> Result<Arc<CudaContext>> {
+    driver::init()?;
+    let device = driver::device::get(0)?;
+    // cuCtxCreate_v2, which every driver keeps for the binaries built against it. cudarc's CUDA 13
+    // bindings have only v4 (its `new_non_primary`), which drivers older than CUDA 12.5 lack.
+    type Create = unsafe extern "C" fn(*mut sys::CUcontext, c_uint, sys::CUdevice) -> sys::CUresult;
+    // SAFETY: the driver library is loaded, and the symbol has this signature in every driver.
+    let create = unsafe { sys::culib().get::<Create>(b"cuCtxCreate_v2") }?;
+    let mut raw = std::ptr::null_mut();
+    unsafe { create(&mut raw, 0, device) }.result()?;
+    // SAFETY: a context just created on `device`, handed over whole.
+    let ctx = unsafe { CudaContext::from_raw_context(0, device, raw) }.inspect_err(|_| {
+        // SAFETY: the context was not handed over.
+        unsafe { sys::cuCtxDestroy_v2(raw) };
+    })?;
+    Ok(ctx)
 }
 
 /// A launch of the row kernels: a warp per row.
