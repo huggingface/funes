@@ -93,9 +93,12 @@ enum Out {
 
 impl Device {
     /// The first GPU, in a context of its own (see [`own_context`]), with cuBLAS and the kernels
-    /// loaded. Fails where cuBLAS is missing, or the driver refuses the kernels.
+    /// loaded. Fails where the driver or cuBLAS is missing, or the driver refuses the kernels.
     fn new() -> Result<Self> {
         // cudarc panics where a library it loads is missing: ask first.
+        if !unsafe { sys::is_culib_present() } {
+            anyhow::bail!("no NVIDIA driver (libcuda.so.1) on the library path");
+        }
         if !unsafe { cudarc::cublas::sys::is_culib_present() } {
             anyhow::bail!("no cuBLAS (libcublas.so.13 or libcublas.so.12) on the library path");
         }
