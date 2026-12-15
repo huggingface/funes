@@ -240,4 +240,30 @@ mod tests {
             assert!((g - w).abs() < 2e-2, "pair {i}: {g} against transformers' {w}");
         }
     }
+
+    /// An encoder dropped on another thread than the one that ran it takes its context along, and
+    /// with it all it held on the GPU. The device's primary context, which would keep that memory,
+    /// never starts.
+    #[test]
+    fn a_dropped_encoder_frees_the_gpu() {
+        use cudarc::driver::{result, sys};
+        if !super::super::present() {
+            eprintln!("skipping: no CUDA GPU");
+            return;
+        }
+        let mut gpu = CudaReranker::new().expect("gte weights");
+        gpu.rerank(reference::QUERY, &["a passage"; GROUP]).unwrap();
+        let ctx = std::sync::Arc::downgrade(&gpu.dev.ctx);
+        std::thread::spawn(move || drop(gpu)).join().unwrap();
+        assert!(ctx.upgrade().is_none(), "the context outlived its encoder");
+        let device = result::device::get(0).unwrap();
+        let (mut flags, mut active) = (0, 0);
+        unsafe { sys::cuDevicePrimaryCtxGetState(device, &mut flags, &mut active) }
+            .result()
+            .unwrap();
+        assert_eq!(
+            active, 0,
+            "the device's primary context started, and nothing releases it"
+        );
+    }
 }
