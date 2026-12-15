@@ -64,6 +64,16 @@ fn present() -> bool {
     }
 }
 
+/// Whether the GPU can start here: the driver initializes and sees a device, and cuBLAS loads.
+/// [`present`] also says yes where the driver fails or cuBLAS is missing, so that funes says why it
+/// runs on the CPU.
+#[cfg(test)]
+fn usable() -> bool {
+    // SAFETY: loading the libraries runs no code of theirs but their initializers.
+    let loaded = unsafe { sys::is_culib_present() && cudarc::cublas::sys::is_culib_present() };
+    loaded && driver::init().is_ok() && driver::device::get_count().is_ok_and(|n| n > 0)
+}
+
 /// The kernels of `kernels.cu`.
 struct Kernels {
     embed: CudaFunction,

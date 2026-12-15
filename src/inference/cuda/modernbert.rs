@@ -219,7 +219,7 @@ mod tests {
     /// time, and the long pairs in one call, padded to their group's longest.
     #[test]
     fn gpu_logits_agree_with_transformers() {
-        if !super::super::present() {
+        if !super::super::usable() {
             eprintln!("skipping: no CUDA GPU");
             return;
         }
@@ -247,7 +247,7 @@ mod tests {
     #[test]
     fn a_dropped_encoder_frees_the_gpu() {
         use cudarc::driver::{result, sys};
-        if !super::super::present() {
+        if !super::super::usable() {
             eprintln!("skipping: no CUDA GPU");
             return;
         }

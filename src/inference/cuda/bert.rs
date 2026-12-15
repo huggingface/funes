@@ -300,7 +300,7 @@ mod tests {
     /// of its positions.
     #[test]
     fn gpu_embeddings_agree_with_the_cpu_forward() {
-        if !super::super::present() {
+        if !super::super::usable() {
             eprintln!("skipping: no CUDA GPU");
             return;
         }
