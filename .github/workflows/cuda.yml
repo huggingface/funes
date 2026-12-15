@@ -1,0 +1,102 @@
+name: CUDA
+
+# The cuda backend's GPU tests, on one of HF's self-hosted GPU runners. GitHub's hosted runners have
+# no NVIDIA GPU, so ci.yml's unit tests skip them. This runs them for the changes that can break
+# them: the inference code, the dependencies and the toolchain.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/inference.rs"
+      - "src/inference/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/download-test-models.sh"
+      - ".github/workflows/cuda.yml"
+  push:
+    branches: [main]
+    paths:
+      - "src/inference.rs"
+      - "src/inference/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "scripts/download-test-models.sh"
+      - ".github/workflows/cuda.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+permissions: {}
+
+jobs:
+  gpu-test:
+    name: GPU Tests
+    # The runner is self-hosted: a pull request from a fork never runs on it.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    permissions:
+      contents: read
+    runs-on:
+      group: aws-g6-4xlarge-plus
+    # NVIDIA's runtime image has cuBLAS, and the container toolkit mounts the host's driver. funes
+    # loads both at run time, as on a user's machine, so the build needs nothing of CUDA.
+    container:
+      image: nvidia/cuda:12.6.3-runtime-ubuntu22.04
+      options: --gpus all
+    timeout-minutes: 60
+    steps:
+      # What the image lacks: a C toolchain and cmake for the C dependencies, git for the checkout,
+      # curl for rustup, wget for setup-mold, zstd for rust-cache, and python for the weights.
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            build-essential cmake git curl ca-certificates wget zstd python3 python3-venv
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The image has no rustup. bash, for pipefail: a failed download fails the step.
+      - name: Install rustup
+        shell: bash
+        run: |
+          curl --proto '=https' --tlsv1.2 --retry 10 --retry-connrefused --location --silent --show-error --fail https://sh.rustup.rs | sh -s -- --default-toolchain none -y
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Install Rust from rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+
+      # Its own cache, keyed by the image's Ubuntu: cargo's fingerprints don't see the image, and
+      # its C objects are built against the image's glibc. Saved from main only, for pull requests
+      # to restore.
+      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: cuda-ubuntu22.04
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
+
+      - name: Download model weights
+        run: |
+          sh scripts/download-test-models.sh \
+            BAAI/bge-small-en-v1.5 \
+            intfloat/multilingual-e5-small \
+            Alibaba-NLP/gte-reranker-modernbert-base
+
+      # The tests skip where they see no GPU, which here means a broken runner: fail instead.
+      # nvidia-smi names the GPU and the driver in the log.
+      - name: GPU tests
+        shell: bash
+        run: |
+          nvidia-smi
+          cargo test --lib --profile ci cuda -- --nocapture 2>&1 | tee gpu-tests.log
+          if grep -q 'skipping: no CUDA GPU' gpu-tests.log; then
+            echo "::error::the GPU tests saw no GPU"
+            exit 1
+          fi
