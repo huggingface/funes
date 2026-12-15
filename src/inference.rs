@@ -3,12 +3,15 @@
 //! [`embed_query`] and [`rerank`] share, never a concrete ML stack, so an alternative backend slots
 //! in behind the same interface. The backend is chosen at build time in one place — the `Default*`
 //! aliases below: default build → BLAS (a from-scratch forward on Accelerate/faer);
-//! `--no-default-features --features onnx` → fastembed/ort. On macOS the default build also
-//! carries `metal`, the same encoders on the GPU, which [`embedder`] and [`reranker`] hand their
-//! bulk calls to (see [`metal::Hybrid`] and [`metal::HybridReranker`]).
+//! `--no-default-features --features onnx` → fastembed/ort. The default build also carries the same
+//! encoders on a GPU, which [`embedder`] and [`reranker`] hand their bulk calls to: `metal` on macOS
+//! (see [`metal::Hybrid`] and [`metal::HybridReranker`]), `cuda` on Linux (see [`cuda::Hybrid`] and
+//! [`cuda::HybridReranker`]).
 
 #[cfg(feature = "blas")]
 pub mod blas;
+#[cfg(all(feature = "cuda", target_os = "linux"))]
+pub mod cuda;
 #[cfg(all(feature = "metal", target_os = "macos"))]
 pub mod metal;
 
@@ -122,6 +125,8 @@ pub trait Reranker: Send {
 pub fn embedder(model: EmbeddingModel) -> Result<Box<dyn Embedder>> {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     return Ok(Box::new(metal::Hybrid::new(model)?));
+    #[cfg(all(feature = "cuda", target_os = "linux"))]
+    return Ok(Box::new(cuda::Hybrid::new(model)?));
     #[allow(unreachable_code)]
     Ok(Box::new(DefaultEmbedder::new(model)?))
 }
@@ -130,6 +135,8 @@ pub fn embedder(model: EmbeddingModel) -> Result<Box<dyn Embedder>> {
 pub fn reranker() -> Result<Box<dyn Reranker>> {
     #[cfg(all(feature = "metal", target_os = "macos"))]
     return Ok(Box::new(metal::HybridReranker::new()?));
+    #[cfg(all(feature = "cuda", target_os = "linux"))]
+    return Ok(Box::new(cuda::HybridReranker::new()?));
     #[allow(unreachable_code)]
     Ok(Box::new(DefaultReranker::new()?))
 }
