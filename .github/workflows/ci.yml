@@ -91,6 +91,10 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo clippy --all-targets --profile ci --no-default-features --features onnx -- -D warnings
 
+      - name: Install python3-venv for model downloads
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y python3-venv
+
       # trufflehog for the secret-scan unit tests, pinned to the version used locally. sudo, so
       # the install dir is writable on both Unix runners.
       - name: Install trufflehog
@@ -207,9 +211,9 @@ jobs:
 
       # expect drives `funes add` at a pty, so the tests can answer the prompts that are only
       # asked at a terminal. macOS ships it; Windows has neither, and those tests are Unix's.
-      - name: Install expect
+      - name: Install expect and python3-venv
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y expect
+        run: sudo apt-get update && sudo apt-get install -y expect python3-venv
 
       # What the Windows runner needs said before anything is built. hf-hub finds its cache from
       # $HOME, which the runner's PowerShell does not set: name it, where the weights below are

@@ -366,6 +366,9 @@ jobs:
     permissions:
       contents: write # push the tag, create the release, push the dev-bump branch
     steps:
+      - name: Install release tools
+        run: sudo apt-get update && sudo apt-get install -y gh python3-venv
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
