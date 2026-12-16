@@ -170,6 +170,29 @@ fn elide_turns(turns: &mut [traces::Turn]) {
     }
 }
 
+/// The chunks of `turns`, each with the `repo` its turn's `cwd` resolves to through `repo_for`.
+fn chunks_with_repos(
+    turns: &[traces::Turn],
+    include_thinking: bool,
+    mut repo_for: impl FnMut(&str) -> String,
+) -> Vec<chunk::Chunk> {
+    let mut chunks = chunk::chunks_from_turns(turns, include_thinking);
+    let mut repo_by_turn: HashMap<(&str, &str), String> = HashMap::new();
+    for t in turns {
+        if let Some(cwd) = &t.cwd {
+            repo_by_turn
+                .entry((t.session_id.as_str(), t.turn_uuid.as_str()))
+                .or_insert_with(|| repo_for(cwd));
+        }
+    }
+    for c in &mut chunks {
+        if let Some(repo) = repo_by_turn.get(&(c.session_id.as_str(), c.turn_uuid.as_str())) {
+            c.repo.clone_from(repo);
+        }
+    }
+    chunks
+}
+
 /// Units a batch consumes, at most: a batch's units are read, written and recorded together.
 const BATCH_UNITS: usize = 32;
 
@@ -638,20 +661,7 @@ impl Indexer {
             (unit.key.clone(), unit.signature.clone())
         };
         let (sessions, label) = unit_summary(turns, &key);
-        let mut chunks = chunk::chunks_from_turns(turns, self.include_thinking);
-        let mut repo_by_turn: HashMap<(&str, &str), String> = HashMap::new();
-        for t in turns {
-            if let Some(cwd) = &t.cwd {
-                repo_by_turn
-                    .entry((t.session_id.as_str(), t.turn_uuid.as_str()))
-                    .or_insert_with(|| self.repo_for(cwd));
-            }
-        }
-        for c in &mut chunks {
-            if let Some(repo) = repo_by_turn.get(&(c.session_id.as_str(), c.turn_uuid.as_str())) {
-                c.repo.clone_from(repo);
-            }
-        }
+        let chunks = chunks_with_repos(turns, self.include_thinking, |cwd| self.repo_for(cwd));
         let total_chunks = chunks.len();
         let added = if total_chunks == 0 {
             eprintln!("{progress} {label} — no indexable content");
