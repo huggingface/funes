@@ -6,6 +6,8 @@ catch a spool up, to finish the embeddings a budgeted run left, or to fold in a 
 directory of them. To index an agent's history from a machine that never ran the automation, convert
 it first — [add.md](add.md#converting-by-hand) says how. A Hugging Face agent-traces dataset converts
 the same way, with [`hf-traces`](https://github.com/huggingface/funes-integrations#hugging-face-agent-traces-datasets).
+After an integration starts recording more of each session, [`funes reindex`](#reindexing) rebuilds
+the sessions stored before.
 
 ```bash
 funes index      # a budgeted pass over every spool, into one memory
@@ -37,7 +39,7 @@ funes reads no agent's own transcripts: each integration converts its sessions i
 path holding transcripts that are not turns files is refused with a pointer at the format
 ([funes-jsonl.md](funes-jsonl.md)) and at `funes add <agent>`. A session no integration has
 converted is not indexed — install it, and its history is converted at install.
-To rebuild a memory from an agent's history, re-run [`funes add <agent>`](add.md).
+To rebuild the sessions already stored from what your integrations hold now, [reindex](#reindexing).
 
 Inline `data:` URI payloads are elided to `data:image/png;base64,[elided]` before a block is
 scanned or stored: a pasted screenshot is megabytes of base64 with nothing recallable in it.
@@ -68,6 +70,36 @@ A chunk's id derives from `(session, turn, block, split)`, so a completed turn p
 same chunks** no matter when it's indexed — and re-running embeds nothing already embedded. That is
 what makes it cheap to re-run as you work, and what lets the per-turn hook do the same job as one
 sweep at the end.
+
+## Reindexing
+
+A turn already stored keeps the rows it was stored with. So when an integration release starts
+recording more of each session (the model that answered, say), the sessions stored before it stay
+as they were. To rebuild them from what your integrations hold now, bring the integrations to their
+newest release, then reindex:
+
+```bash
+funes update
+funes reindex
+```
+
+funes asks each installed integration for every session it holds, and rebuilds your local memory
+from them:
+
+- A session an integration gives back is rebuilt from what it gives back. A turn its agent no
+  longer holds is dropped, and the summary counts it.
+- A session no integration gives back (its transcript is gone, or you indexed it from a path) is
+  copied as stored. So are the sessions of an integration that fails to give them back: the run
+  goes on with the others and exits non-zero.
+- Text embedded before keeps its vector: only new text is embedded.
+
+The rebuilt sessions come from your agents' transcripts, so a secret that
+[`funes scrub`](push.md#what-funes-scrub-changes) took out of your local memory comes back into it.
+The push gate still keeps it off the memory you push to, and `funes scrub` takes it out again.
+
+A reindex can't be undone: once the new memory is in place, the one it replaced is deleted. A
+reindex holds the memory lock until it is done, so your agents' hooks catch up on a later turn. It
+rebuilds the local memory only: a memory you push to keeps the rows it was sent before.
 
 ## Progress and resuming
 

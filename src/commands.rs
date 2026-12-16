@@ -12,6 +12,7 @@ pub mod index;
 pub mod mcp;
 pub mod push;
 pub mod recall;
+pub mod reindex;
 pub mod scrub;
 pub mod sketch;
 pub mod target;

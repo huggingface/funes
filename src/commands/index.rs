@@ -308,6 +308,24 @@ fn drain(key: &str, sig: &str) -> Result<bool> {
     Ok(false)
 }
 
+/// Drop the spool files `files` names by key and signature, each as [`drain`] drops one, and stop
+/// counting the ones gone as owed. Returns how many it dropped.
+pub(crate) fn drain_spool_files(files: &[(String, String)]) -> usize {
+    let mut dropped = 0;
+    for (key, sig) in files {
+        match drain(key, sig) {
+            Ok(gone) => dropped += usize::from(gone),
+            Err(e) => eprintln!("{key}: stays in the spool: {e:#}"),
+        }
+    }
+    if dropped > 0 {
+        if let Err(e) = retire_vanished_units(&home::index_coverage_file(), &[]) {
+            eprintln!("`funes status` counts them as owed until the next index: {e:#}");
+        }
+    }
+    dropped
+}
+
 /// Lightweight coverage snapshot written by indexing runs for `status` to read without walking
 /// the transcript trees again.
 #[derive(Serialize, Deserialize, Default)]
@@ -815,6 +833,22 @@ impl Indexer {
     }
 }
 
+/// What the end of an index run does to a memory, for one built by other means: embed the rows
+/// still owing a vector of the sessions `embed` accepts, count its languages, and compact it, its
+/// search indexes built. Returns the rows embedded and the rows left owing a vector.
+pub(crate) async fn finish_memory(ds: &mut Dataset, embed: impl Fn(&str) -> bool) -> Result<(usize, usize)> {
+    let (pending, left) = pending_embeddings(ds).await?.of_sessions(embed);
+    let embedded = if pending.total == 0 {
+        0
+    } else {
+        let mut embedder = inference::embedder(dataset::embedding_model(ds)?)?;
+        embed_pending(ds, embedder.as_mut(), &pending, |_| true).await?
+    };
+    record_languages(ds, None).await?;
+    compact::compact_local(ds).await?;
+    Ok((embedded, left))
+}
+
 /// Bring the memory's language counts up to date.
 async fn record_languages(ds: &mut Dataset, kept: Option<&dataset::Languages>) -> Result<()> {
     let rows = dataset::count_rows(ds, None).await? as u64;
@@ -855,6 +889,19 @@ fn run_summary(
 struct PendingEmbeddings {
     by_tier: BTreeMap<Tier, Vec<(String, Vec<u64>)>>,
     total: usize,
+}
+
+impl PendingEmbeddings {
+    /// The rows of the sessions `keep` accepts, and how many rows that leaves out.
+    fn of_sessions(mut self, keep: impl Fn(&str) -> bool) -> (PendingEmbeddings, usize) {
+        let all = self.total;
+        for sessions in self.by_tier.values_mut() {
+            sessions.retain(|(session, _)| keep(session));
+        }
+        self.total = self.by_tier.values().flatten().map(|(_, rows)| rows.len()).sum();
+        let left = all - self.total;
+        (self, left)
+    }
 }
 
 /// Embed pending rows in tier order, stopping between fills when `keep_going` declines.

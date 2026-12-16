@@ -45,7 +45,7 @@ impl Tier {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Chunk {
     pub id: String,
     pub text: String,

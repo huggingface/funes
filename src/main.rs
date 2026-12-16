@@ -7,7 +7,7 @@
 
 use funes::agents;
 use funes::commands::target::Target;
-use funes::commands::{add, ask, bind, compact, export, index, mcp, push, recall, scrub, sketch, update};
+use funes::commands::{add, ask, bind, compact, export, index, mcp, push, recall, reindex, scrub, sketch, update};
 use funes::hub;
 use funes::memory;
 use funes::ui::banner::Banner;
@@ -121,6 +121,13 @@ enum Cmd {
         #[arg(long, conflicts_with = "check")]
         multilingual: bool,
     },
+    /// Rebuild your local memory from every session your installed integrations hold.
+    ///
+    /// For after an integration update that records more of each session: funes asks each
+    /// integration for all its sessions and rebuilds the memory from them. Text it embedded before
+    /// keeps its vector, and a session no integration gives back stays as stored. The memory as it
+    /// was is deleted: a reindex can't be undone.
+    Reindex,
     /// Find a literal string everywhere in one session — exhaustive, unranked.
     Scan {
         /// The literal to find. Not a regex.
@@ -515,6 +522,7 @@ async fn run() -> Result<()> {
             })
             .await
         }
+        Cmd::Reindex => reindex::run().await,
         Cmd::Status => {
             let bound = memory::binding()?;
             let note = bind::legacy_note(bound.as_deref())?;
