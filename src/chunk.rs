@@ -69,6 +69,8 @@ pub struct Chunk {
     pub is_error: Option<bool>,
     /// The turn's `cwd` as given, where `workdir` is its munged facet.
     pub cwd: Option<String>,
+    /// When indexing last wrote what the row holds. `None` before rows were stamped.
+    pub indexed_at: Option<String>,
 }
 
 /// A missing tool name renders as the literal "None".
@@ -329,6 +331,7 @@ pub fn chunks_from_turns(turns: &[Turn], include_thinking: bool) -> Vec<Chunk> {
                     model: turn.model.clone(),
                     is_error: block.is_error,
                     cwd: turn.cwd.clone(),
+                    indexed_at: None,
                 });
             }
         }

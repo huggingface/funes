@@ -423,7 +423,7 @@ async fn a_memory_written_before_the_later_columns_is_reindexed() {
     let mut ds = dataset::open(&dataset::table_uri(funes_home.join("memory")), Default::default())
         .await
         .unwrap();
-    ds.drop_columns(&["repo", "tool_use_id", "model", "is_error", "cwd"])
+    ds.drop_columns(&["repo", "tool_use_id", "model", "is_error", "cwd", "indexed_at"])
         .await
         .unwrap();
     drop(ds);

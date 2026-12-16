@@ -360,12 +360,13 @@ fn sessions_as_stored(
         .collect()
 }
 
-/// Whether `rebuilt` holds what `stored` does, apart from the turns file it was read from: a
-/// rebuild reads every session from a file of its own.
+/// Whether `rebuilt` holds what `stored` does, apart from when indexing wrote it and from which
+/// turns file: a rebuild reads every session from a file of its own.
 fn unchanged(rebuilt: &Chunk, stored: &Chunk) -> bool {
     *rebuilt
         == Chunk {
             source_path: rebuilt.source_path.clone(),
+            indexed_at: rebuilt.indexed_at.clone(),
             ..stored.clone()
         }
 }

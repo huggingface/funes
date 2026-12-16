@@ -165,6 +165,8 @@ async fn turns_files_are_indexed_and_invalid_ones_rejected() {
     assert_eq!(chunks[1].tool_use_id.as_deref(), Some("c7"));
     assert_eq!(chunks[1].is_error, Some(true));
     assert_eq!(chunks[1].cwd, None);
+    assert!(chunks[0].indexed_at.is_some());
+    assert_eq!(chunks[0].indexed_at, chunks[1].indexed_at);
 
     // A directory funes revisits, the shape a producer's spool takes: the first run indexes what it
     // can and fails on the file it refuses, and the second, finding the good file unchanged and the

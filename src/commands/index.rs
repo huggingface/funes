@@ -709,7 +709,7 @@ impl Indexer {
                 0
             } else {
                 eprintln!("{progress} {label} — {} new of {total_chunks} chunks", new_chunks.len());
-                self.write_rows(&new_chunks).await?
+                self.write_rows(new_chunks).await?
             }
         };
 
@@ -764,11 +764,15 @@ impl Indexer {
     }
 
     /// Append `chunks` unembedded, creating the dataset on the first write.
-    async fn write_rows(&mut self, chunks: &[chunk::Chunk]) -> Result<u64> {
+    async fn write_rows(&mut self, mut chunks: Vec<chunk::Chunk>) -> Result<u64> {
         if chunks.is_empty() {
             return Ok(0);
         }
-        let batch = build_batch(self.embedder.model(), chunks, None)?;
+        let stamp = dataset::indexed_now();
+        for c in &mut chunks {
+            c.indexed_at = Some(stamp.clone());
+        }
+        let batch = build_batch(self.embedder.model(), &chunks, None)?;
         if let Some(languages) = &mut self.languages {
             languages.add(&batch);
         }
@@ -1397,6 +1401,7 @@ mod tests {
                     model: None,
                     is_error: None,
                     cwd: None,
+                    indexed_at: None,
                 })
             })
             .collect();

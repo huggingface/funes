@@ -18,7 +18,7 @@ use arrow_array::{
 };
 use arrow_schema::{DataType, Field, Schema};
 use arrow_select::filter::filter_record_batch;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
 use futures::TryStreamExt;
 use lance::dataset::builder::DatasetBuilder;
 use lance::dataset::index::LanceIndexStoreExt;
@@ -462,6 +462,11 @@ pub async fn ids_by_session(ds: &Dataset) -> Result<HashMap<String, Vec<String>>
     Ok(by_session)
 }
 
+/// The stamp a row gets when indexing writes it. Its width is fixed, so string order is time order.
+pub fn indexed_now() -> String {
+    Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
+}
+
 /// The [`Chunk`]s of `batches` (all columns), so a memory can be rewritten without its source.
 /// The `vector` column is dropped — rewritten rows are re-embedded.
 pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
@@ -486,6 +491,7 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
             tool_use_id,
             model,
             cwd,
+            indexed_at,
         ) = (
             s("id"),
             s("text"),
@@ -503,6 +509,7 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
             s("tool_use_id"),
             s("model"),
             s("cwd"),
+            s("indexed_at"),
         );
         let (seq, block_idx, split_idx) = (n("seq"), n("block_idx"), n("split_idx"));
         let is_error = bools(b, "is_error");
@@ -528,6 +535,7 @@ pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
                 model: model.opt(i).map(str::to_string),
                 is_error: is_error.opt(i),
                 cwd: cwd.opt(i).map(str::to_string),
+                indexed_at: indexed_at.opt(i).map(str::to_string),
             });
         }
     }
@@ -1059,6 +1067,7 @@ pub(crate) fn schema(model: EmbeddingModel) -> Arc<Schema> {
             utf8("model"),
             Field::new("is_error", DataType::Boolean, true),
             utf8("cwd"),
+            utf8("indexed_at"),
         ],
         HashMap::from([("embedding_model".to_string(), model.id().to_string())]),
     ))
@@ -1104,6 +1113,7 @@ pub(crate) fn build_batch(
             Arc::new(s(&|c| c.model.clone())),
             Arc::new(b(&|c| c.is_error)),
             Arc::new(s(&|c| c.cwd.clone())),
+            Arc::new(s(&|c| c.indexed_at.clone())),
         ],
     )?)
 }
@@ -2217,8 +2227,16 @@ mod tests {
                 "model",
                 "is_error",
                 "cwd",
+                "indexed_at",
             ]
         );
+    }
+
+    #[test]
+    fn a_stamp_has_a_fixed_width_so_string_order_is_time_order() {
+        let stamp = indexed_now();
+        assert_eq!(stamp.len(), "2026-12-16T09:41:07.000000Z".len(), "{stamp}");
+        assert!(DateTime::parse_from_rfc3339(&stamp).is_ok(), "{stamp}");
     }
 
     #[tokio::test]
@@ -2227,7 +2245,7 @@ mod tests {
         let uri = table_uri(dir.path());
         let mut ds = create(&uri, embedded(&turns(0, 2))).await.unwrap();
         build_indexes(&mut ds, |_| {}).await.unwrap();
-        ds.drop_columns(&["tool_use_id", "model", "is_error", "cwd"])
+        ds.drop_columns(&["tool_use_id", "model", "is_error", "cwd", "indexed_at"])
             .await
             .unwrap();
         assert!(!has_column(&ds, "tool_use_id"));
@@ -2239,6 +2257,7 @@ mod tests {
         assert_eq!(old_chunks[0].model, None);
         assert_eq!(old_chunks[0].is_error, None);
         assert_eq!(old_chunks[0].cwd, None);
+        assert_eq!(old_chunks[0].indexed_at, None);
         assert_eq!(scan_chunks(&ds, None).await.unwrap()[0].cwd, None);
         let padded = restamped(&schema(model::ENGLISH), old_batches).unwrap();
         assert_eq!(padded[0].num_columns(), schema(model::ENGLISH).fields().len());
@@ -2253,15 +2272,21 @@ mod tests {
             tool_use_id: Some("call_42".into()),
             is_error: Some(true),
         }];
-        append(&mut ds, embedded(&v2)).await.unwrap();
+        let mut v2 = chunk::chunks_from_turns(&v2, true);
+        v2[0].indexed_at = Some(indexed_now());
+        append(&mut ds, build_batch(model::ENGLISH, &v2, Some(&vectors(1))).unwrap())
+            .await
+            .unwrap();
 
         let all = scan_chunks(&ds, None).await.unwrap();
         assert_eq!(all.len(), 3);
         assert_eq!(all[0].model, None);
+        assert_eq!(all[0].indexed_at, None);
         assert_eq!(all[2].tool_use_id.as_deref(), Some("call_42"));
         assert_eq!(all[2].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
         assert_eq!(all[2].is_error, Some(true));
         assert_eq!(all[2].cwd.as_deref(), Some("/home/me/llama.cpp"));
+        assert_eq!(all[2].indexed_at, v2[0].indexed_at);
         assert!(sub_index_counts(&ds).await.unwrap().contains_key(FTS_INDEX));
     }
 
