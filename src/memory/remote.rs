@@ -1,7 +1,7 @@
 //! The remote side of a memory: how its Lance dataset is read from and written to a Hub repo.
 //!
-//! [`append`] adds rows in one `create_commit` on the branch, guarded by a `parent_commit` against
-//! the head it read, so it is atomic. If the head moved first, it reports [`Appended::Conflict`] and
+//! [`write`] adds rows in one `create_commit` on the branch, guarded by a `parent_commit` against
+//! the head it read, so it is atomic. If the head moved first, it reports [`Written::Conflict`] and
 //! the caller retries against the new head.
 //!
 //! [`compact`] folds the unindexed backlog into the FTS/IVF indexes, building any the dataset
@@ -72,8 +72,8 @@ fn repo_path(staged: &Path) -> String {
         .join("/")
 }
 
-/// Outcome of an [`append`] commit.
-pub(crate) enum Appended {
+/// Outcome of a [`write`] commit.
+pub(crate) enum Written {
     /// The data was committed; carries the new commit oid, the resulting unindexed-row backlog, and
     /// whether the dataset has a text index at all.
     Committed {
@@ -104,12 +104,12 @@ pub(crate) enum Compacted {
 /// writes only data and the language counts, and leaves the new rows
 /// unindexed (refresh the index separately with [`compact`]). `extra_files` (repo path → bytes,
 /// e.g. the dataset card) ride the same guarded commit; cloned per attempt, so a conflict retry
-/// re-attaches them. Returns [`Appended::Committed`] with the new commit oid, the resulting
+/// re-attaches them. Returns [`Written::Committed`] with the new commit oid, the resulting
 /// unindexed-row backlog (the largest across the dataset's indexes — what `push` thresholds on) and
-/// whether a text index exists, or [`Appended::Conflict`] if the head moved first — a single
+/// whether a text index exists, or [`Written::Conflict`] if the head moved first — a single
 /// attempt against the head it read, so the caller drives the retry.
 #[allow(clippy::too_many_arguments)] // internal orchestration, one call site (`push`)
-pub(crate) async fn append(
+pub(crate) async fn write(
     repo: &HFRepository<RepoTypeDataset>,
     dataset_uri: &str,
     storage_options: HashMap<String, String>,
@@ -118,7 +118,7 @@ pub(crate) async fn append(
     batches: Vec<RecordBatch>,
     model: EmbeddingModel,
     extra_files: &BTreeMap<String, Bytes>,
-) -> Result<Appended> {
+) -> Result<Written> {
     let parent = head_oid(repo, rev).await?;
     let (mut ds, wrapper) = open_capturing(dataset_uri, storage_options).await?;
     same_model(&ds, model)?;
@@ -151,12 +151,12 @@ pub(crate) async fn append(
 
     let (ops, _dir) = write_ops(&files)?;
     match send_commit(repo, ops, Some(parent), rev, message).await {
-        Ok(info) => Ok(Appended::Committed {
+        Ok(info) => Ok(Written::Committed {
             oid: info.commit_oid.unwrap_or_else(|| "?".to_string()),
             unindexed,
             text_indexed,
         }),
-        Err(e) if head_moved(&e) => Ok(Appended::Conflict),
+        Err(e) if head_moved(&e) => Ok(Written::Conflict),
         Err(e) => Err(anyhow::Error::new(e).context("data commit failed")),
     }
 }
@@ -174,7 +174,7 @@ fn same_model(ds: &Dataset, model: EmbeddingModel) -> Result<()> {
 }
 
 /// Build the whole dataset locally (data + indexes) and upload it in one `create_commit` — unlike
-/// [`append`]/[`compact`], no head to guard against, since the dataset doesn't exist yet. `None` if
+/// [`write`]/[`compact`], no head to guard against, since the dataset doesn't exist yet. `None` if
 /// the build produced no files.
 #[allow(clippy::too_many_arguments)] // internal orchestration, one call site (`push`)
 pub(crate) async fn first_publish(
@@ -623,7 +623,7 @@ fn captured_deletes(wrapper: &CaptureWrapper) -> Vec<CommitOperation> {
         .collect()
 }
 
-/// Cap on CAS-conflict retries (the data append, and a forced compaction) when the branch head
+/// Cap on CAS-conflict retries (the data write, and a forced compaction) when the branch head
 /// keeps moving under us, so a busy remote can't spin forever.
 pub(crate) const MAX_COMMIT_RETRIES: u32 = 10;
 

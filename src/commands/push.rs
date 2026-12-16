@@ -8,7 +8,7 @@
 //!
 //! - **First publish:** build the dataset locally (data + FTS/IVF indexes) and upload every file in
 //!   one commit.
-//! - **Append:** [`remote::append`] lands the new fragment + manifest + transaction in one
+//! - **Append:** [`remote::write`] lands the new fragment + manifest + transaction in one
 //!   guarded `create_commit`, retried against a fresh head if a concurrent push moved it. The new
 //!   rows are left unindexed (a query still finds them by brute force).
 //! - **Compaction:** separate commits ([`remote::compact`]), kept off the data commit so the
@@ -27,7 +27,7 @@ use crate::memory::card::{self, CardAction, CardCtx};
 use crate::memory::dataset::{self, RecordBatch};
 use crate::memory::lock;
 use crate::memory::receipt;
-use crate::memory::remote::{self, Appended, Compacted};
+use crate::memory::remote::{self, Compacted, Written};
 use crate::memory::{Memory, MemoryState};
 use crate::ui::prompt::confirm;
 use crate::{chunk, scan, ui};
@@ -40,7 +40,7 @@ use std::io::IsTerminal;
 
 /// Compact the remote once this many appended rows are sitting unindexed (answered by a
 /// brute-force scan until folded in). Bounds per-query cost, not push count, and is stateless —
-/// [`remote::append`] reads it off the manifest. Nonzero so tiny per-push deltas don't pile up
+/// [`remote::write`] reads it off the manifest. Nonzero so tiny per-push deltas don't pile up
 /// between compactions.
 const COMPACT_THRESHOLD: u64 = 500;
 
@@ -502,7 +502,7 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
     eprintln!("uploading {n_chunks} chunk(s) to {}…", target.label());
     let mut attempts = 0u32;
     let (oid, unindexed, text_indexed) = loop {
-        let attempt = remote::append(
+        let attempt = remote::write(
             &w.repo,
             &w.dataset_uri,
             w.opts.clone(),
@@ -514,12 +514,12 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
         )
         .await?;
         match attempt {
-            Appended::Committed {
+            Written::Committed {
                 oid,
                 unindexed,
                 text_indexed,
             } => break (oid, unindexed, text_indexed),
-            Appended::Conflict => {
+            Written::Conflict => {
                 attempts += 1;
                 if attempts > remote::MAX_COMMIT_RETRIES {
                     bail!(
