@@ -1,8 +1,8 @@
 name: CUDA
 
-# The cuda backend's GPU tests, on one of HF's self-hosted GPU runners. GitHub's hosted runners have
-# no NVIDIA GPU, so ci.yml's unit tests skip them. This runs them for the changes that can break
-# them: the inference code, the dependencies and the toolchain.
+# The cuda backend's GPU tests, on one of HF's self-hosted GPU runners. ci.yml's Linux runners have
+# no NVIDIA GPU, so its unit tests skip them. This runs them for the changes that can break them:
+# the inference code, the dependencies and the toolchain.
 on:
   pull_request:
     branches: [main]

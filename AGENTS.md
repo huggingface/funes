@@ -73,7 +73,7 @@ and `modernbert.rs` (gte-reranker-modernbert-base, the reranker). `onnx` runs th
 the ONNX export in gte's Hub repo. CI lints and unit-tests the default build on Linux, on macOS 15
 and on Windows, macOS with the faer seam compiled out and the other two with Accelerate's, and
 `onnx` on Linux: so also run `cargo clippy --all-targets --no-default-features --features onnx`
-before calling work done. CI's hosted runners have no NVIDIA GPU, so `cuda`'s GPU tests skip
+before calling work done. CI's Linux runners have no NVIDIA GPU, so `cuda`'s GPU tests skip
 there. `.github/workflows/cuda.yml` runs them on one of HF's GPU runners when a pull request
 changes the inference code or the dependencies, and `cargo test --lib cuda -- --nocapture` runs
 them on any GPU host.
