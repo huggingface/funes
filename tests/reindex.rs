@@ -442,6 +442,7 @@ async fn a_memory_written_before_the_later_columns_is_reindexed() {
         assert!(vector.is_some());
         let given = row.session_id == "given";
         assert_eq!(row.model.is_some(), given, "{}", row.session_id);
+        assert_eq!(row.indexed_at.is_some(), given, "{}", row.session_id);
     }
 }
 
@@ -546,6 +547,10 @@ async fn a_rebuilt_session_keeps_its_rows_unless_it_changed() {
         .collect();
     index(&home, &funes_home, &first);
     let before = rows(&funes_home).await;
+    assert!(
+        before.values().all(|(row, _)| row.indexed_at.is_some()),
+        "indexing stamps its rows"
+    );
 
     // One session comes back as it was, one with its second turn worded anew, one without it, and
     // one with a block added to it.
@@ -579,6 +584,7 @@ async fn a_rebuilt_session_keeps_its_rows_unless_it_changed() {
         "{summary}"
     );
 
+    let stamped_before = before.values().map(|(row, _)| row.indexed_at.clone()).max().unwrap();
     let after = rows(&funes_home).await;
     for (id, (row, vector)) in &after {
         match row.session_id.as_str() {
@@ -587,7 +593,18 @@ async fn a_rebuilt_session_keeps_its_rows_unless_it_changed() {
                 assert!(row == was, "the row of {} stays as stored", row.session_id);
                 assert_eq!(vector, was_vector);
             }
-            _ => assert!(vector.is_some(), "{} is embedded whole", row.session_id),
+            _ => {
+                assert!(
+                    after
+                        .values()
+                        .filter(|(r, _)| r.session_id == row.session_id)
+                        .all(|(r, _)| r.indexed_at == row.indexed_at),
+                    "{} is stamped whole",
+                    row.session_id
+                );
+                assert!(row.indexed_at > stamped_before, "{} is stamped anew", row.session_id);
+                assert!(vector.is_some(), "{} is embedded whole", row.session_id);
+            }
         }
     }
 }
@@ -604,6 +621,7 @@ async fn a_session_that_only_grew_keeps_its_rows_and_leaves_the_new_ones_to_embe
         &[("grown", session("grown", &texts, "/nowhere", None))],
     );
     let before = rows(&funes_home).await;
+    let stamped_before = before.values().map(|(row, _)| row.indexed_at.clone()).max().unwrap();
 
     // It comes back with a turn the memory does not hold.
     let given = tmp.path().join("grown.funes.jsonl");
@@ -627,7 +645,10 @@ async fn a_session_that_only_grew_keeps_its_rows_and_leaves_the_new_ones_to_embe
                 assert!(row == was, "a stored row stays as stored");
                 assert_eq!(vector, was_vector);
             }
-            None => assert!(vector.is_none(), "the row gained waits for the usual runs to embed it"),
+            None => {
+                assert!(row.indexed_at > stamped_before, "the row gained is stamped");
+                assert!(vector.is_none(), "the row gained waits for the usual runs to embed it");
+            }
         }
     }
 
@@ -653,5 +674,9 @@ async fn a_session_that_only_grew_keeps_its_rows_and_leaves_the_new_ones_to_embe
         "{summary}"
     );
     let rebuilt = rows(&funes_home).await;
-    assert!(rebuilt.values().all(|(_, vector)| vector.is_some()));
+    let stamps: std::collections::HashSet<_> = rebuilt.values().map(|(row, _)| row.indexed_at.clone()).collect();
+    assert_eq!(stamps.len(), 1, "the session is stamped whole");
+    assert!(rebuilt
+        .values()
+        .all(|(row, vector)| row.indexed_at > stamped_before && vector.is_some()));
 }

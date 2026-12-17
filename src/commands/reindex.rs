@@ -4,11 +4,12 @@
 //! funes asks each integration for all its sessions ([`registry::Integration::sessions`]) and builds
 //! a new memory beside the old one: each session given back comes from its turns files alone, every
 //! other session is copied as stored. A session whose stored rows all come back as stored keeps
-//! them, vectors included, and the rows it gained are added as indexing adds them, for the usual
-//! runs to embed. Every row of any other session given back takes the vector of the row the old
-//! memory holds under its id with the same text, and the reindex embeds the rest of the session. The
-//! new memory replaces the old one once its indexes are built, the old one is deleted, and a spool
-//! file already waiting when the run began is dropped once its session is given back.
+//! them, stamps and vectors included, and the rows it gained are added as indexing adds them, for
+//! the usual runs to embed. Every row of any other session given back takes the run's stamp and the
+//! vector of the row the old memory holds under its id with the same text, and the reindex embeds
+//! the rest of the session. The new memory replaces the old one once its indexes are built, the
+//! old one is deleted, and a spool file already waiting when the run began is dropped once its
+//! session is given back.
 
 use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
@@ -158,6 +159,7 @@ struct Rebuilt {
 /// files, and every other session of `old` as stored.
 async fn rebuild(old: &Dataset, model: EmbeddingModel, files: Vec<PathBuf>, uri: &str) -> Result<Rebuilt> {
     let mut tally = Tally::default();
+    let stamp = dataset::indexed_now();
     // The old memory's first row of each id, and the rows of each turn of each session.
     let mut row_of: HashMap<String, u64> = HashMap::new();
     let mut stored_turns: HashMap<String, HashMap<String, StoredTurn>> = HashMap::new();
@@ -243,10 +245,11 @@ async fn rebuild(old: &Dataset, model: EmbeddingModel, files: Vec<PathBuf>, uri:
                 .filter(|c| !as_stored.contains(&c.session_id))
                 .map(|c| c.session_id.clone()),
         );
-        for chunk in chunks {
+        for mut chunk in chunks {
             let (chunk, vector) = match before.remove(&chunk.id) {
                 Some(stored) if as_stored.contains(&chunk.session_id) => (stored.chunk, stored.vector),
                 stored => {
+                    chunk.indexed_at = Some(stamp.clone());
                     let vector = stored.and_then(|s| (s.chunk.text == chunk.text).then_some(s.vector).flatten());
                     (chunk, vector)
                 }
