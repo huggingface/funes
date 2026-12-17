@@ -218,7 +218,7 @@ enum Cmd {
     /// Show the local index, and the memory this host is bound to with what this host has yet to
     /// push there.
     Status,
-    /// Publish your local memory's new embedded chunks to a remote memory on the HF Hub.
+    /// Publish your local memory's new or updated embedded chunks to a remote memory on the HF Hub.
     Push {
         /// Memory to publish to: `<org>/<repo>` or a full `hf://…` URI.
         #[arg(value_name = "MEMORY")]
@@ -231,7 +231,7 @@ enum Cmd {
         #[arg(long, alias = "force-reindex")]
         compact: bool,
         /// Publish embedded chunks from these sessions. Omit to publish every embedded chunk the
-        /// remote does not already hold.
+        /// remote does not already hold, or holds an older version of.
         #[arg(long, value_name = "SESSION")]
         sessions: Vec<String>,
     },

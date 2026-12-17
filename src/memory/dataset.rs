@@ -25,8 +25,8 @@ use lance::dataset::index::LanceIndexStoreExt;
 use lance::dataset::optimize::{compact_files, plan_compaction, CompactionOptions};
 use lance::dataset::scanner::Scanner;
 use lance::dataset::{
-    Dataset, MergeInsertBuilder, MergeInsertWriteMode, NewColumnTransform, WhenMatched, WhenNotMatched, WriteMode,
-    WriteParams, ROW_ID,
+    Dataset, MergeInsertBuilder, MergeInsertWriteMode, NewColumnTransform, SourceDedupeBehavior, WhenMatched,
+    WhenNotMatched, WhenNotMatchedBySource, WriteMode, WriteParams, ROW_ID,
 };
 use lance::index::vector::VectorIndexParams;
 use lance::index::{DatasetIndexExt, DatasetIndexInternalExt};
@@ -467,6 +467,26 @@ pub fn indexed_now() -> String {
     Utc::now().to_rfc3339_opts(SecondsFormat::Micros, true)
 }
 
+/// The `indexed_at` stamp of every row `filter` keeps, by `id`.
+pub async fn stamps(ds: &Dataset, filter: Option<&str>) -> Result<HashMap<String, Option<String>>> {
+    let columns: &[&str] = if has_column(ds, "indexed_at") {
+        &["id", "indexed_at"]
+    } else {
+        &["id"]
+    };
+    let mut out: HashMap<String, Option<String>> = HashMap::new();
+    for batch in scan_rows(ds, columns, filter, None).await? {
+        let (ids, stamps) = (strs(&batch, "id"), strs(&batch, "indexed_at"));
+        for i in 0..batch.num_rows() {
+            let latest = out.entry(ids.get(i).to_string()).or_default();
+            if stamps.opt(i) > latest.as_deref() {
+                *latest = stamps.opt(i).map(str::to_string);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The [`Chunk`]s of `batches` (all columns), so a memory can be rewritten without its source.
 /// The `vector` column is dropped — rewritten rows are re-embedded.
 pub fn chunks(batches: &[RecordBatch]) -> Vec<Chunk> {
@@ -582,6 +602,35 @@ pub async fn append(ds: &mut Dataset, batch: RecordBatch) -> Result<()> {
     ds.append(RecordBatchIterator::new([Ok(batch)], schema), None)
         .await
         .context("appending rows")?;
+    Ok(())
+}
+
+/// Write `batches` into `ds` by `id` in one commit, and delete the rows whose id `gone` holds. A
+/// row replaces the rows of its id. An id `batches` hold twice is written once, from its first row:
+/// a memory indexed before a block was stored once can hold a turn logged twice.
+pub(crate) async fn merge(
+    ds: &mut Dataset,
+    schema: Arc<Schema>,
+    batches: Vec<RecordBatch>,
+    gone: &HashSet<String>,
+) -> Result<()> {
+    ensure_columns(ds, &schema).await?;
+    let mut merge = MergeInsertBuilder::try_new(Arc::new(ds.clone()), vec!["id".to_string()])?;
+    merge
+        .when_matched(WhenMatched::UpdateAll)
+        .when_not_matched(WhenNotMatched::InsertAll)
+        .source_dedupe_behavior(SourceDedupeBehavior::FirstSeen);
+    if !gone.is_empty() {
+        let gone = in_list("id", gone.iter().map(String::as_str));
+        merge.when_not_matched_by_source(WhenNotMatchedBySource::delete_if(ds, &gone)?);
+    }
+    let reader = RecordBatchIterator::new(batches.into_iter().map(Ok), schema);
+    let (merged, _) = merge
+        .try_build()?
+        .execute_reader(reader)
+        .await
+        .context("merging rows")?;
+    *ds = Arc::try_unwrap(merged).unwrap_or_else(|shared| (*shared).clone());
     Ok(())
 }
 
@@ -2237,6 +2286,74 @@ mod tests {
         let stamp = indexed_now();
         assert_eq!(stamp.len(), "2026-12-16T09:41:07.000000Z".len(), "{stamp}");
         assert!(DateTime::parse_from_rfc3339(&stamp).is_ok(), "{stamp}");
+    }
+
+    #[tokio::test]
+    async fn stamps_hold_the_latest_of_an_id_and_none_without_the_column() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut stored = chunk::chunks_from_turns(&turns(0, 2), true);
+        stored[0].indexed_at = Some("2026-12-01T00:00:00.000000Z".into());
+        let batch = build_batch(model::ENGLISH, &stored, None).unwrap();
+        let mut ds = create(&table_uri(dir.path()), batch).await.unwrap();
+        let mut again = stored[0].clone();
+        again.indexed_at = Some("2026-12-02T00:00:00.000000Z".into());
+        let batch = build_batch(model::ENGLISH, std::slice::from_ref(&again), None).unwrap();
+        append(&mut ds, batch).await.unwrap();
+
+        assert_eq!(
+            stamps(&ds, None).await.unwrap(),
+            HashMap::from([
+                (stored[0].id.clone(), again.indexed_at.clone()),
+                (stored[1].id.clone(), None),
+            ])
+        );
+        ds.drop_columns(&["indexed_at"]).await.unwrap();
+        let unstamped = stamps(&ds, None).await.unwrap();
+        assert_eq!(unstamped.len(), 2);
+        assert!(unstamped.values().all(Option::is_none));
+    }
+
+    #[tokio::test]
+    async fn merge_replaces_adds_and_deletes_rows_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let stored = chunk::chunks_from_turns(&turns(0, 3), true);
+        let batch = build_batch(model::ENGLISH, &stored, Some(&vectors(3))).unwrap();
+        let mut ds = create(&table_uri(dir.path()), batch).await.unwrap();
+        let batch = build_batch(model::ENGLISH, &stored[1..2], Some(&vectors(1))).unwrap();
+        append(&mut ds, batch).await.unwrap();
+        build_indexes(&mut ds, |_| {}).await.unwrap();
+        ds.drop_columns(&["indexed_at"]).await.unwrap();
+
+        let stamp = Some(indexed_now());
+        let mut changed = stored[1].clone();
+        changed.text = "turn 1 rebuilt with reconciled metadata".into();
+        changed.indexed_at = stamp.clone();
+        let mut added = chunk::chunks_from_turns(&turns(3, 1), true).remove(0);
+        added.indexed_at = stamp.clone();
+        let rows = [changed.clone(), added.clone(), added.clone()];
+        let batch = build_batch(model::ENGLISH, &rows, Some(&vectors(3))).unwrap();
+        let gone = HashSet::from([stored[2].id.clone()]);
+        merge(&mut ds, schema(model::ENGLISH), vec![batch], &gone)
+            .await
+            .unwrap();
+
+        let mut after = scan_chunks(&ds, None).await.unwrap();
+        after.sort_by_key(|c| c.seq);
+        let rows: Vec<(&str, &str, Option<&str>)> = after
+            .iter()
+            .map(|c| (c.id.as_str(), c.text.as_str(), c.indexed_at.as_deref()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (stored[0].id.as_str(), stored[0].text.as_str(), None),
+                (changed.id.as_str(), changed.text.as_str(), stamp.as_deref()),
+                (changed.id.as_str(), changed.text.as_str(), stamp.as_deref()),
+                (added.id.as_str(), added.text.as_str(), stamp.as_deref()),
+            ]
+        );
+        let found = full_text(&ds, "reconciled", 10, None, &["id"]).await.unwrap();
+        assert_eq!(ids_in(&found), HashSet::from([changed.id.clone()]));
     }
 
     #[tokio::test]

@@ -1,24 +1,29 @@
 //! `push`: publish the local memory's not-yet-remote chunks into a remote memory on the HF Hub.
 //!
 //! Streamed, never a full mirror. "What's already there" is the memory's own chunk ids, so the
-//! delta is `embedded_local_ids − remote_ids`. `push` is orchestration:
+//! delta is `embedded_local_ids − remote_ids`, plus the rows the remote holds an older version of,
+//! by their `indexed_at` stamp. `push` is orchestration:
 //! it computes the delta, redacts the secrets in the rows it ships (holding back the blocks it
-//! can't redact in place, which wait for `funes scrub`), and drives the HF write operations in
+//! can't redact in place, which wait for `funes scrub`, and the rest of their session when it is
+//! one to update), and drives the HF write operations in
 //! [`crate::memory::remote`], which own the atomic, parent-commit-guarded commits.
 //!
 //! - **First publish:** build the dataset locally (data + FTS/IVF indexes) and upload every file in
 //!   one commit.
 //! - **Append:** [`remote::write`] lands the new fragment + manifest + transaction in one
 //!   guarded `create_commit`, retried against a fresh head if a concurrent push moved it. The new
-//!   rows are left unindexed (a query still finds them by brute force).
+//!   rows are left unindexed (a query still finds them by brute force). With rows to replace, it
+//!   merges them by id instead, deleting the rows of their sessions the local memory no longer
+//!   holds, in several guarded commits when one would take too many files.
 //! - **Compaction:** separate commits ([`remote::compact`]), kept off the data commit so the
 //!   data commit stays small. `push` runs it after the data commit when the unindexed backlog
 //!   crosses [`COMPACT_THRESHOLD`] or the remote has no text index (best-effort: a head-moved
 //!   conflict is a warning, the next push retries), or eagerly with `--compact` (retried until it
 //!   lands).
 //!
-//! What a push ships is the embedded chunks the remote doesn't hold, optionally restricted to the
-//! sessions named with `--sessions`. Rows awaiting embedding stay local until a later push.
+//! What a push ships is the embedded chunks the remote doesn't hold, or holds an older version of,
+//! optionally restricted to the sessions named with `--sessions`. Rows awaiting embedding stay
+//! local until a later push.
 
 use super::compact;
 use crate::hub;
@@ -96,9 +101,9 @@ async fn all_rows(local: &Dataset) -> Result<Vec<RecordBatch>> {
     dataset::scan_rows(local, &[], Some(dataset::EMBEDDED), None).await
 }
 
-/// The ids of the local chunks that carry a vector — the only ones a push may publish.
-async fn embedded_ids(local: &Dataset) -> Result<HashSet<String>> {
-    dataset::ids(local, Some(dataset::EMBEDDED)).await
+/// The stamps, by id, of the local chunks that carry a vector: the only ones a push may publish.
+async fn embedded_stamps(local: &Dataset) -> Result<HashMap<String, Option<String>>> {
+    dataset::stamps(local, Some(dataset::EMBEDDED)).await
 }
 
 /// Don't make this a scan filter. On a memory that hasn't been pushed in a while, that filter lists
@@ -120,6 +125,75 @@ async fn rows_with_ids(local: &Dataset, ids: &HashSet<String>) -> Result<Vec<Rec
         }
     }
     Ok(selected)
+}
+
+/// Each row's session, by id.
+fn sessions_by_id(batches: &[RecordBatch]) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for batch in batches {
+        let (ids, sessions) = (dataset::strs(batch, "id"), dataset::strs(batch, "session_id"));
+        for i in 0..batch.num_rows() {
+            out.insert(ids.get(i).to_string(), sessions.get(i).to_string());
+        }
+    }
+    out
+}
+
+/// The sessions with a row to update that the gate held rows of back (`held`, by id). Each waits
+/// whole: the remote keeps the version it holds until a push can send all of the session.
+fn waiting(
+    updated: &HashSet<String>,
+    held: &HashSet<&String>,
+    session_of: &HashMap<String, String>,
+) -> HashSet<String> {
+    let rewritten: HashSet<&String> = updated.iter().filter_map(|id| session_of.get(id)).collect();
+    held.iter()
+        .filter_map(|id| session_of.get(*id))
+        .filter(|session| rewritten.contains(session))
+        .cloned()
+        .collect()
+}
+
+/// `batches` without the rows of `sessions`, and how many rows that leaves out.
+fn without_sessions(batches: Vec<RecordBatch>, sessions: &HashSet<String>) -> Result<(Vec<RecordBatch>, usize)> {
+    if sessions.is_empty() {
+        return Ok((batches, 0));
+    }
+    let mut left_out = 0;
+    let mut kept = Vec::with_capacity(batches.len());
+    for batch in &batches {
+        let of = dataset::strs(batch, "session_id");
+        let keep = dataset::keep_rows(batch, |i| !sessions.contains(of.get(i)))?;
+        left_out += batch.num_rows() - keep.num_rows();
+        kept.push(keep);
+    }
+    Ok((kept, left_out))
+}
+
+/// The rows of `remote` to delete as a push sends the `rewritten` sessions again: those the local
+/// memory no longer holds (`local_ids`).
+async fn gone(remote: &Dataset, rewritten: &HashSet<&str>, local_ids: &HashSet<String>) -> Result<HashSet<String>> {
+    if rewritten.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let filter = dataset::in_list("session_id", rewritten.iter().copied());
+    let there = dataset::scan_rows(remote, &["id"], Some(&filter), None).await?;
+    Ok(dataset::ids_in(&there)
+        .into_iter()
+        .filter(|id| !local_ids.contains(id))
+        .collect())
+}
+
+/// The report's count of the rows a push replaced and deleted, after the rows it added.
+fn replaced(updated: usize, gone: usize) -> String {
+    let mut out = String::new();
+    if updated > 0 {
+        out.push_str(&format!(", {updated} updated"));
+    }
+    if gone > 0 {
+        out.push_str(&format!(", {gone} removed"));
+    }
+    out
 }
 
 /// The outcome of a [`run_push`]: the report to print, and `blocked` — true when the secret gate
@@ -281,14 +355,15 @@ fn disjoint_refusal(label: &str, chunks: usize, why: Disjoint) -> String {
     )
 }
 
-/// Publish the local memory's new embedded chunks to `target` (a remote memory on the HF Hub). With
-/// `compact`, compact the remote after the data commit (retrying until it goes through) even if
-/// the unindexed backlog is below [`COMPACT_THRESHOLD`]. With no new chunks pending, it only
-/// compacts, or gives a remote with no dataset yet the local memory's embedding model. `confirm`
-/// gates a publish to a memory holding none of the chunks to publish.
+/// Publish the local memory's new or updated embedded chunks to `target` (a remote memory on the
+/// HF Hub). With `compact`, compact the remote after the data commit (retrying until it goes
+/// through) even if the unindexed backlog is below [`COMPACT_THRESHOLD`]. With no chunks pending,
+/// it only compacts, or gives a remote with no dataset yet the local memory's embedding model.
+/// `confirm` gates a publish to a memory holding none of the chunks to publish.
 ///
 /// `sessions`, when non-empty, restricts candidates to those sessions' embedded chunks.
-/// Empty publishes all embedded chunks the local memory holds that the remote does not.
+/// Empty publishes all embedded chunks the local memory holds that the remote does not, or holds an
+/// older version of.
 pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions: &[String]) -> Result<Pushed> {
     let uri = match &target {
         Memory::Remote { uri } => uri.clone(),
@@ -345,9 +420,9 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
     }
 
     eprintln!("comparing local and remote indexes…");
-    let remote_ids = match &remote {
-        Some(ds) => dataset::ids(ds, None).await?,
-        None => HashSet::new(),
+    let remote_stamps = match &remote {
+        Some(ds) => dataset::stamps(ds, None).await?,
+        None => HashMap::new(),
     };
     let first_publish = remote.is_none();
 
@@ -360,8 +435,19 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
         eprintln!("publishing {} named session(s)", sessions.len());
         named_ids(&dataset::ids_by_session(&local).await?, sessions)?
     };
-    let publishable: HashSet<String> = candidates.intersection(&embedded_ids(&local).await?).cloned().collect();
-    let to_push: HashSet<String> = publishable.difference(&remote_ids).cloned().collect();
+    let local_stamps = embedded_stamps(&local).await?;
+    let publishable: Vec<&String> = candidates.iter().filter(|id| local_stamps.contains_key(*id)).collect();
+    let new: HashSet<String> = publishable
+        .iter()
+        .filter(|id| !remote_stamps.contains_key(**id))
+        .map(|id| (*id).clone())
+        .collect();
+    let updated: HashSet<String> = publishable
+        .iter()
+        .filter(|id| remote_stamps.get(**id).is_some_and(|there| local_stamps[**id] > *there))
+        .map(|id| (*id).clone())
+        .collect();
+    let to_push: HashSet<String> = new.union(&updated).cloned().collect();
 
     // Read before the receipt write below, which can make this host look known.
     let known_host = receipt::held_before(&uri);
@@ -369,13 +455,18 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
     // Bootstrap/refresh the local receipt from facts the push comparison has already established.
     // This makes a no-op push enough to initialize status for a legacy remote, with no extra scan.
     if remote.is_some() {
-        receipt::record(&uri, candidates.intersection(&remote_ids))?;
+        receipt::record(&uri, candidates.iter().filter(|id| remote_stamps.contains_key(*id)))?;
     }
 
     // Nothing to push => done (no token needed), unless this is a first publish, which still gives
     // the remote its model, or a forced compaction of an existing remote, which is still work.
     if to_push.is_empty() && !first_publish && !compact {
-        return Ok(format!("{}: already up to date ({} chunks)\n", target.label(), remote_ids.len()).into());
+        return Ok(format!(
+            "{}: already up to date ({} chunks)\n",
+            target.label(),
+            remote_stamps.len()
+        )
+        .into());
     }
 
     // 2. The write handle. Resolved before the confirmation, so a bad URI or a missing token fails
@@ -385,12 +476,12 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
     // When required, ask for confirmation before publishing.
     if let Some(why) = disjoint(
         publishable.len(),
-        to_push.len(),
+        new.len(),
         sessions.len(),
-        remote_ids.len(),
+        remote_stamps.len(),
         known_host,
     ) {
-        if !confirm.proceed(&target.label(), to_push.len(), why) {
+        if !confirm.proceed(&target.label(), new.len(), why) {
             bail!("push aborted");
         }
     }
@@ -399,7 +490,12 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
     if to_push.is_empty() && !first_publish {
         eprintln!("compacting the remote…");
         let note = compact::compact_remote(&w, "funes push: compact").await?;
-        return Ok(format!("{}: up to date ({} chunks)\n{note}", target.label(), remote_ids.len()).into());
+        return Ok(format!(
+            "{}: up to date ({} chunks)\n{note}",
+            target.label(),
+            remote_stamps.len()
+        )
+        .into());
     }
 
     // 4. Rows, then redact the secrets they hold.
@@ -416,6 +512,12 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
     // rather than block the whole push: `funes scrub` redacts or drops them in the local memory,
     // and the next push ships what it leaves.
     let n_scanning: usize = batches.iter().map(|b| b.num_rows()).sum();
+    // Read before the gate, which may hold rows back.
+    let session_of = if updated.is_empty() {
+        HashMap::new()
+    } else {
+        sessions_by_id(&batches)
+    };
     eprintln!("scanning {n_scanning} chunk(s) for secrets…");
     let gated = gate(&batches)?;
     let batches = gated_rows(batches, &gated, model, |texts| {
@@ -424,21 +526,45 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
         embed_batched(embedder.as_mut(), texts, |_| {})
     })?;
     let Gated { held, redacted, .. } = gated;
+    let held_ids: HashSet<&String> = if updated.is_empty() {
+        HashSet::new()
+    } else {
+        let sent = dataset::ids_in(&batches);
+        to_push.iter().filter(|id| !sent.contains(*id)).collect()
+    };
+    let (batches, n_waiting) = without_sessions(batches, &waiting(&updated, &held_ids, &session_of))?;
     let n_chunks: usize = batches.iter().map(|b| b.num_rows()).sum();
     if n_chunks == 0 && held.rows > 0 {
         // Everything was held back: nothing reached the Hub. Mark `blocked` so the CLI exits non-zero
         // — automation must not read this as a successful publish.
         return Ok(Pushed {
             report: format!(
-                "{}: nothing published — held back {} row(s) with secrets ({}); run `funes scrub`, then push again\n",
+                "{}: nothing published — held back {} row(s) with secrets ({}); run `funes scrub`, then push again\n{}",
                 target.label(),
                 held.rows,
-                held.summary
+                held.summary,
+                waiting_note(n_waiting)
             ),
             blocked: true,
         });
     }
     let pushed_ids = dataset::ids_in(&batches);
+    let n_updated = updated.iter().filter(|id| pushed_ids.contains(*id)).count();
+    let gone = match &remote {
+        Some(there) if n_updated > 0 => {
+            let rewritten: HashSet<&str> = updated
+                .iter()
+                .filter(|id| pushed_ids.contains(*id))
+                .filter_map(|id| session_of.get(id))
+                .map(String::as_str)
+                .collect();
+            Some(gone(there, &rewritten, &candidates).await?)
+        }
+        _ => None,
+    };
+    let n_gone = gone.as_ref().map_or(0, HashSet::len);
+    let n_new = n_chunks - n_updated;
+    let replaced = replaced(n_updated, n_gone);
 
     // The dataset card rides the data commit — created when the repo has none, refreshed when it
     // carries the funes markers, a hand-written card left alone (see `card_file`). Root stores
@@ -449,7 +575,7 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
     let date = Utc::now().format("%Y-%m-%d").to_string();
     let ctx = CardCtx {
         repo: &w.repo_id,
-        chunks: remote_ids.len() as u64 + n_chunks as u64,
+        chunks: (remote_stamps.len() + n_new - n_gone) as u64,
         embedding_model: model.id(),
         date: &date,
     };
@@ -459,7 +585,7 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
         (None, String::new())
     };
 
-    let message = format!("funes push: +{n_chunks} chunks");
+    let message = format!("funes push: +{n_new} chunks{replaced}");
     // The dataset card rides the same commit as the data, on a first publish or an append.
     let extra: BTreeMap<String, Bytes> = card_body
         .map(|body| BTreeMap::from([("README.md".to_string(), Bytes::from(body))]))
@@ -509,6 +635,7 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
             &w.rev,
             message.clone(),
             batches.clone(),
+            gone.as_ref(),
             model,
             &extra,
         )
@@ -531,7 +658,7 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
         }
     };
     receipt::record(&uri, &pushed_ids)?;
-    let mut out = format!("{}: pushed {n_chunks} chunks (commit {oid})\n", target.label());
+    let mut out = format!("{}: pushed {n_new} chunks{replaced} (commit {oid})\n", target.label());
     out.push_str(&card_note);
 
     // 7. Compact in separate commits: forced (retried until it lands), or best-effort (one shot,
@@ -546,7 +673,16 @@ pub async fn run_push(target: Memory, compact: bool, confirm: Confirm, sessions:
     }
     out.push_str(&redacted.note());
     out.push_str(&held.warning());
+    out.push_str(&waiting_note(n_waiting));
     Ok(out.into())
+}
+
+/// A line for the `rows` a push leaves out with those the gate held back, or empty if none.
+fn waiting_note(rows: usize) -> String {
+    if rows == 0 {
+        return String::new();
+    }
+    format!("  {rows} more row(s) of their reindexed session(s) wait with them: a reindexed session goes up whole\n")
 }
 
 /// What a push does about the dataset card, from the remote README fetch (`Err` = unreadable):
@@ -1084,7 +1220,8 @@ mod tests {
             .unwrap();
 
         let embedded = HashSet::from([chunks[0].id.clone()]);
-        assert_eq!(embedded_ids(&ds).await.unwrap(), embedded);
+        let stamped: HashSet<String> = embedded_stamps(&ds).await.unwrap().into_keys().collect();
+        assert_eq!(stamped, embedded);
         assert_eq!(
             dataset::ids_in(&all_rows(&ds).await.unwrap()),
             embedded,
@@ -1104,6 +1241,33 @@ mod tests {
         let coverage = push_coverage(&by_session, &pushed);
         assert_eq!(coverage.total, 3);
         assert_eq!(coverage.pending, 2, "a session pushed in part is still owed");
+    }
+
+    #[test]
+    fn a_reindexed_session_the_gate_holds_rows_of_waits_whole() {
+        let (b, chunks) = batch(&[
+            turn_sess("rewritten", 0, "a turn rebuilt"),
+            turn_sess("rewritten", 1, "a block the gate holds back"),
+            turn_sess("rewritten", 2, "another turn rebuilt"),
+            turn_sess("appended", 3, "a new turn"),
+            turn_sess("appended", 4, "a new block the gate holds back"),
+            turn_sess("clean", 5, "a turn rebuilt, nothing held back"),
+        ]);
+        let id = |i: usize| chunks[i].id.clone();
+        let updated = HashSet::from([id(0), id(1), id(2), id(5)]);
+        let (first, second) = (id(1), id(4));
+        let held = HashSet::from([&first, &second]);
+        let waiting = waiting(&updated, &held, &sessions_by_id(std::slice::from_ref(&b)));
+        assert_eq!(
+            waiting,
+            HashSet::from(["rewritten".to_string()]),
+            "a session with nothing to update waits for its held block alone"
+        );
+
+        let gated = dataset::keep_rows(&b, |i| !held.contains(&chunks[i].id)).unwrap();
+        let (sent, left_out) = without_sessions(vec![gated], &waiting).unwrap();
+        assert_eq!(left_out, 2);
+        assert_eq!(dataset::ids_in(&sent), HashSet::from([id(3), id(5)]));
     }
 
     #[tokio::test]

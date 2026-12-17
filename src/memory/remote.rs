@@ -1,6 +1,6 @@
 //! The remote side of a memory: how its Lance dataset is read from and written to a Hub repo.
 //!
-//! [`write`] adds rows in one `create_commit` on the branch, guarded by a
+//! [`write`] adds or replaces rows in one `create_commit` on the branch, guarded by a
 //! `parent_commit` against the head it read, so it is atomic. A write of more files than a commit
 //! takes goes in several, each guarded by the one before and the manifests last, so its rows still
 //! appear at once. If the head moved first, it reports [`Written::Conflict`] and the caller retries
@@ -36,7 +36,7 @@
 //! the object store Lance already built (`wrap`'s `original`), so we decorate it and never reconstruct
 //! anything. It is also the non-deprecated seam.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -103,8 +103,8 @@ pub(crate) enum Compacted {
 
 /// Append `batches` to the remote Lance dataset at `dataset_uri` (an `hf://…/<table>.lance` URI)
 /// and land them in one `create_commit` on branch `rev`, guarded by the current head, or in several
-/// when one would take too many files ([`commit_parts`]). It writes only data and the language
-/// counts, and leaves the new rows
+/// when one would take too many files ([`commit_parts`]). With `gone`, merge them by id instead
+/// ([`dataset::merge`]). It writes only data and the language counts, and leaves the new rows
 /// unindexed (refresh the index separately with [`compact`]). `extra_files` (repo path → bytes,
 /// e.g. the dataset card) ride the commit of the manifests; cloned per attempt, so a conflict retry
 /// re-attaches them. Returns [`Written::Committed`] with the new commit oid, the resulting
@@ -119,13 +119,14 @@ pub(crate) async fn write(
     rev: &str,
     message: String,
     batches: Vec<RecordBatch>,
+    gone: Option<&HashSet<String>>,
     model: EmbeddingModel,
     extra_files: &BTreeMap<String, Bytes>,
 ) -> Result<Written> {
     let parent = head_oid(repo, rev).await?;
-    let (mut ds, wrapper) = open_capturing(dataset_uri, storage_options).await?;
+    let (mut ds, wrapper) = open_pinned(dataset_uri, &storage_options, &parent).await?;
     same_model(&ds, model)?;
-    write_rows(&mut ds, batches, model).await?;
+    write_rows(&mut ds, batches, gone, model).await?;
 
     let files = captured_files(&wrapper);
     let unindexed = dataset::max_unindexed_rows(&ds).await;
@@ -213,10 +214,24 @@ async fn commit_chain(
     Ok(Some(parent))
 }
 
-/// Append `batches` to `ds`, and add them to its language counts.
-async fn write_rows(ds: &mut Dataset, batches: Vec<RecordBatch>, model: EmbeddingModel) -> Result<()> {
+/// Write `batches` into `ds`: appended, or with `gone` merged by id ([`dataset::merge`]). Either
+/// way the language counts follow.
+async fn write_rows(
+    ds: &mut Dataset,
+    batches: Vec<RecordBatch>,
+    gone: Option<&HashSet<String>>,
+    model: EmbeddingModel,
+) -> Result<()> {
     let schema = dataset::schema(model);
     let batches = dataset::restamped(&schema, batches)?;
+    if let Some(gone) = gone {
+        dataset::merge(ds, schema, batches, gone)
+            .await
+            .context("merging into the remote dataset")?;
+        // A merge does not tell which rows it replaced or deleted: count the languages anew.
+        let languages = dataset::scan_languages(ds).await?;
+        return dataset::stamp_languages(ds, &languages).await;
+    }
     // Counts that miss rows stay as they are: recounting them would read the whole remote.
     let rows = dataset::count_rows(ds, None).await? as u64;
     let mut languages = dataset::languages(ds).filter(|languages| languages.rows == rows);
@@ -241,7 +256,7 @@ fn same_model(ds: &Dataset, model: EmbeddingModel) -> Result<()> {
     let there = dataset::embedding_model(ds)?;
     ensure!(
         model == there,
-        "the remote memory is embedded with {}, and the rows to append with {}: a memory takes one embedding model",
+        "the remote memory is embedded with {}, and the rows to write with {}: a memory takes one embedding model",
         there.id(),
         model.id()
     );
@@ -1373,6 +1388,91 @@ mod tests {
         assert_eq!(rows[1].tool_use_id.as_deref(), Some("c1"));
         assert_eq!(rows[1].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
         assert_eq!(rows[1].is_error, Some(true));
+    }
+
+    #[tokio::test]
+    async fn a_captured_merge_replaces_adds_and_deletes_rows() {
+        let uri = "shared-memory://merge-remote/chunks.lance";
+        let (store, _) = LanceObjectStore::from_uri(uri).await.unwrap();
+        let bge = EmbeddingModel::BgeSmallEn;
+        let turn = |seq: i64, text: &str| crate::traces::Turn {
+            format: crate::traces::FORMAT_VERSION,
+            session_id: "s".into(),
+            cwd: None,
+            workdir: "w".into(),
+            turn_uuid: format!("t{seq}"),
+            parent_uuid: None,
+            seq,
+            ts: "2026-01-01T00:00:00Z".into(),
+            role: "assistant".into(),
+            model: None,
+            blocks: vec![crate::traces::Block {
+                block_type: "text".into(),
+                text: text.into(),
+                tool_name: None,
+                tool_use_id: None,
+                is_error: None,
+            }],
+            source_path: String::new(),
+            harness: "pi".into(),
+        };
+        let stored = crate::chunk::chunks_from_turns(
+            &[
+                turn(0, "The parser reads every line of the transcript."),
+                turn(1, "The index keeps one row per piece of a block."),
+                turn(2, "A block split in three pieces before the fix."),
+            ],
+            true,
+        );
+        let v = vec![vec![0.1f32; dataset::DIM as usize]; stored.len()];
+        let batch = dataset::build_batch(bge, &stored, Some(&v)).unwrap();
+        let mut base = Dataset::write(RecordBatchIterator::new([Ok(batch)], dataset::schema(bge)), uri, None)
+            .await
+            .unwrap();
+        base.drop_columns(&["indexed_at"]).await.unwrap();
+        let before = objects(store.inner.as_ref()).await;
+
+        let stamp = Some(dataset::indexed_now());
+        let mut rows = crate::chunk::chunks_from_turns(
+            &[
+                turn(1, "The index keeps one row per piece of a block, rebuilt."),
+                turn(3, "The push replaces the rows the remote holds an older version of."),
+            ],
+            true,
+        );
+        for row in &mut rows {
+            row.indexed_at = stamp.clone();
+        }
+        let v = vec![vec![0.2f32; dataset::DIM as usize]; rows.len()];
+        let batch = dataset::build_batch(bge, &rows, Some(&v)).unwrap();
+        let gone = HashSet::from([stored[2].id.clone()]);
+        let (mut ds, wrapper) = open_capturing(uri, HashMap::new()).await.unwrap();
+        write_rows(&mut ds, vec![batch], Some(&gone), bge).await.unwrap();
+        assert_eq!(objects(store.inner.as_ref()).await, before, "all writes captured");
+
+        for (path, body) in captured_files(&wrapper) {
+            store.inner.put(&path.as_str().into(), body.into()).await.unwrap();
+        }
+        let reopened = Dataset::open(uri).await.unwrap();
+        let mut after = dataset::chunks(&dataset::scan_rows(&reopened, &[], None, None).await.unwrap());
+        after.sort_by_key(|c| c.seq);
+        let after: Vec<(&str, Option<&str>)> = after
+            .iter()
+            .map(|c| (c.text.as_str(), c.indexed_at.as_deref()))
+            .collect();
+        assert_eq!(
+            after,
+            [
+                (stored[0].text.as_str(), None),
+                (rows[0].text.as_str(), stamp.as_deref()),
+                (rows[1].text.as_str(), stamp.as_deref()),
+            ]
+        );
+        assert_eq!(
+            dataset::languages(&reopened).map(|languages| languages.rows),
+            Some(3),
+            "the counts cover the rows the merge left"
+        );
     }
 
     #[test]

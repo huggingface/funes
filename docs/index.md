@@ -93,13 +93,15 @@ from them:
   goes on with the others and exits non-zero.
 - Text embedded before keeps its vector: only new text is embedded.
 
+The next push, which your agents' hooks run too, sends again every session the reindex changed
+([push.md](push.md#funes-push)): that can be most of the memory.
+
 The rebuilt sessions come from your agents' transcripts, so a secret that
 [`funes scrub`](push.md#what-funes-scrub-changes) took out of your local memory comes back into it.
 The push gate still keeps it off the memory you push to, and `funes scrub` takes it out again.
 
 A reindex can't be undone: once the new memory is in place, the one it replaced is deleted. A
-reindex holds the memory lock until it is done, so your agents' hooks catch up on a later turn. It
-rebuilds the local memory only: a memory you push to keeps the rows it was sent before.
+reindex holds the memory lock until it is done, so your agents' hooks catch up on a later turn.
 
 ## Progress and resuming
 

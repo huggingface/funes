@@ -275,8 +275,8 @@ async fn push_round_trip_create_append_recall() {
     assert!(create.contains("pushed"), "create should publish: {create}");
     let append = append.expect("append push").report;
     assert!(
-        append.contains("pushed 1 chunks"),
-        "append should publish only the new chunk: {append}"
+        append.contains("pushed 1 chunks (commit "),
+        "append should publish only the new chunk, updating and removing nothing: {append}"
     );
     assert!(
         recall_base.contains("SYNCSMOKE"),

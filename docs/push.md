@@ -16,6 +16,24 @@ funes recall "..." --memory <user|org>/funes-memory   # read it back from anywhe
 Chunks awaiting embedding stay local; after indexing fills their vectors, the next push includes
 them. The memory is an `<org>/<repo>` shorthand or a full `hf://…` URI.
 
+A push also sends again each session that [`funes reindex`](index.md#reindexing) changed. The
+remote's copy of the session is replaced whole, so what the reindex dropped goes from the remote
+too. The report counts the chunks the push adds, updates and removes:
+
+```console
+$ funes push <user|org>/funes-memory
+hf://datasets/<user|org>/funes-memory: pushed 3 chunks, 412 updated, 9 removed (commit 1f0c2ab)
+```
+
+Push each session from one memory only: funes does not reconcile two memories that push the same
+session.
+
+While the [secret gate](#keeping-secrets-out-the-gate-and-funes-scrub) holds back chunks of a
+session the reindex changed, none of that session is sent: the remote keeps the version it holds.
+
+A local memory you build anew counts as changed throughout: its first push replaces the remote's
+copy of every session it holds.
+
 On its **first publish**, push also writes the repo's dataset card — what a funes memory is, how to
 recall from it, live stats — tagged [`funes`](https://huggingface.co/datasets?other=funes) so every
 shared memory is recognizable and discoverable on the Hub. Later pushes keep the stats fresh. A card
@@ -111,8 +129,8 @@ automate remote deletion.
 
 ## Publishing a selection: `--sessions`
 
-A push ships every embedded local chunk the remote doesn't have. To publish a *selection* instead,
-name the sessions:
+A push ships every embedded local chunk the remote doesn't have, or has an older version of. To
+publish a *selection* instead, name the sessions:
 
 ```bash
 funes push <memory> --sessions <session> --sessions <session>
@@ -123,8 +141,8 @@ no record of what you meant to publish, so a selection is made where it takes ef
 unrecognized session id fails the push rather than quietly publishing the rest. `funes sessions`
 lists the ids, and naming a session publishes every embedded chunk it holds.
 
-The remote is append-only, so a selection is a pre-publication gate and not a remote undo. Nothing
-retracts a session once it is up.
+A push never takes a session back once it is up, so a selection is a pre-publication gate and not
+a remote undo. It deletes chunks only of a session it sends again, as [above](#funes-push).
 
 This is the surface an agent-driven curation writes into: an agent selects the qualifying sessions
 against your criteria and reports them, and the person publishing passes that list.

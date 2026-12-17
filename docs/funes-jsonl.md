@@ -89,12 +89,13 @@ follows from that.
    of it — whether or not it ends up indexed (`--no-thinking` drops thinking blocks at chunking and
    never renumbers). Adding, dropping or reordering the blocks of a turn the store already holds
    renumbers its chunks: the old rows stay, the new ones are added, and the store has doubled that
-   turn.
+   turn until a [`funes reindex`](index.md#reindexing) rebuilds the session.
 3. **An edit is a new turn.** Re-emitting an edited turn under the same `turn_uuid` produces the same
-   ids, so the edit is deduped away and never indexed. funes is append-only: give the edit its own
+   ids, so indexing dedupes the edit away. Give the edit its own
    identity — `turn_uuid = "<id>@<updated_at>"` with the colons dropped from the stamp
    (`…@20260603T081240Z`), `ts = updated_at` — and the next `seq` in the session (rule 4). The earlier
-   version stays. Deletions are never reflected.
+   version stays, and a deletion is not reflected, until a [`funes reindex`](index.md#reindexing)
+   rebuilds the session from what the integration gives back then.
 4. **`seq` is a dense counter in emission order.** 0, 1, 2… with no gaps, assigned once and never
    reassigned: a delta file continues where the previous one stopped, and a turn discovered late takes
    the next number, not the one its `ts` would suggest. Position is order of appearance; `ts` carries
