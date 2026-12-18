@@ -82,6 +82,9 @@ steps run.
 Re-running `funes add <agent>` does the same for one agent, and always re-runs its setup.
 `funes remove` first gives a clean slate.
 
+A release that records more of each session records it from then on. To bring the sessions stored
+before up to it, run `funes reindex` ([index.md](index.md#reindexing)).
+
 ```bash
 funes add <agent>                                                # on the host's memory, at the catalog's newest release
 funes remove <agent> && funes add <agent>                        # from a clean slate, on the host's memory
