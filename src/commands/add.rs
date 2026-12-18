@@ -138,16 +138,21 @@ pub(crate) async fn prepare_agent(id: &str, refresh: bool, from: Option<&str>) -
         None
     };
     let Some(provisioned) = staged else {
-        let provenance = installed_provenance(&root, id)?;
-        let integration = registry::open(&root, id)?;
-        confirm_trust(&integration.dir, &integration.manifest, &provenance)?;
-        return Ok(Prepared::Installed(integration));
+        return Ok(Prepared::Installed(open_installed(&root, id)?));
     };
     // Files confirmed once, from the same source, unchanged since: confirmed still.
     if !registry::is_recorded(&root, id, &provisioned.origin, &provisioned.files) {
         confirm_trust(&root.join(id), &provisioned.manifest, &provisioned.provenance)?;
     }
     Ok(Prepared::Staged(provisioned))
+}
+
+/// The copy of `id` installed at `root/<id>`, confirmed when funes can't vouch for it.
+pub(crate) fn open_installed(root: &Path, id: &str) -> Result<registry::Integration> {
+    let provenance = installed_provenance(root, id)?;
+    let integration = registry::open(root, id)?;
+    confirm_trust(&integration.dir, &integration.manifest, &provenance)?;
+    Ok(integration)
 }
 
 /// Whether funes vouches for the copy installed at `root/<id>`: it does for files it recorded
