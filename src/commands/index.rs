@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 /// Take the memory lock. An interactive caller (a human at `funes index`/`funes add`) waits out a
 /// brief contention — up to 3 retries, 5s apart — since a memory operation rarely runs long; an
 /// automated run (a hook) bails at once and re-sweeps next turn.
-async fn acquire_lock(interactive: bool) -> Result<lock::MemoryLock> {
+pub(crate) async fn acquire_lock(interactive: bool) -> Result<lock::MemoryLock> {
     let retries = if interactive { 3 } else { 0 };
     for attempt in 0..=retries {
         if let Some(l) = lock::MemoryLock::try_acquire()? {
@@ -162,7 +162,7 @@ pub async fn ensure_local_memory(model: inference::EmbeddingModel) -> Result<()>
 /// Elide every block's inline base64 `data:` URI payloads before they are stored: a payload is
 /// unrecallable, and a screenshot's entropy trips the push gate's detectors on values that are not
 /// secrets.
-fn elide_turns(turns: &mut [traces::Turn]) {
+pub(crate) fn elide_turns(turns: &mut [traces::Turn]) {
     for b in turns.iter_mut().flat_map(|t| t.blocks.iter_mut()) {
         if let Cow::Owned(elided) = chunk::elide_data_uris(&b.text) {
             b.text = elided;
@@ -171,7 +171,7 @@ fn elide_turns(turns: &mut [traces::Turn]) {
 }
 
 /// The chunks of `turns`, each with the `repo` its turn's `cwd` resolves to through `repo_for`.
-fn chunks_with_repos(
+pub(crate) fn chunks_with_repos(
     turns: &[traces::Turn],
     include_thinking: bool,
     mut repo_for: impl FnMut(&str) -> String,
@@ -295,14 +295,17 @@ fn drains(key: &str, level: Tier, include_thinking: bool) -> bool {
 /// Drop a drained spool file — the bytes `sig` stamps, and only those. A bundle may replace the
 /// file at any moment, so it is claimed first: renamed aside, atomically against the bundle's own
 /// rename over the name, then judged. A replacement that got in first is put back for the next run.
-fn drain(key: &str, sig: &str) -> Result<()> {
+/// Returns whether the file was dropped.
+fn drain(key: &str, sig: &str) -> Result<bool> {
     let path = Path::new(key);
     let claimed = PathBuf::from(format!("{key}.draining{}", std::process::id()));
     std::fs::rename(path, &claimed).with_context(|| format!("claiming {key}"))?;
     if source::file_sig(&claimed).as_deref() == Some(sig) {
-        return std::fs::remove_file(&claimed).with_context(|| format!("removing {}", claimed.display()));
+        std::fs::remove_file(&claimed).with_context(|| format!("removing {}", claimed.display()))?;
+        return Ok(true);
     }
-    std::fs::rename(&claimed, path).with_context(|| format!("returning {key} to the spool"))
+    std::fs::rename(&claimed, path).with_context(|| format!("returning {key} to the spool"))?;
+    Ok(false)
 }
 
 /// Lightweight coverage snapshot written by indexing runs for `status` to read without walking
