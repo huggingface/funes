@@ -1,8 +1,10 @@
 //! The remote side of a memory: how its Lance dataset is read from and written to a Hub repo.
 //!
-//! [`write`] adds rows in one `create_commit` on the branch, guarded by a `parent_commit` against
-//! the head it read, so it is atomic. If the head moved first, it reports [`Written::Conflict`] and
-//! the caller retries against the new head.
+//! [`write`] adds rows in one `create_commit` on the branch, guarded by a
+//! `parent_commit` against the head it read, so it is atomic. A write of more files than a commit
+//! takes goes in several, each guarded by the one before and the manifests last, so its rows still
+//! appear at once. If the head moved first, it reports [`Written::Conflict`] and the caller retries
+//! against the new head.
 //!
 //! [`compact`] folds the unindexed backlog into the FTS/IVF indexes, building any the dataset
 //! lacks, compacts the fragments and deletes the old versions, in several commits.
@@ -41,7 +43,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use arrow_array::{RecordBatch, RecordBatchIterator};
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -100,10 +102,11 @@ pub(crate) enum Compacted {
 }
 
 /// Append `batches` to the remote Lance dataset at `dataset_uri` (an `hf://…/<table>.lance` URI)
-/// and land them in one `create_commit` on branch `rev`, guarded by the current head. The append
-/// writes only data and the language counts, and leaves the new rows
+/// and land them in one `create_commit` on branch `rev`, guarded by the current head, or in several
+/// when one would take too many files ([`commit_parts`]). It writes only data and the language
+/// counts, and leaves the new rows
 /// unindexed (refresh the index separately with [`compact`]). `extra_files` (repo path → bytes,
-/// e.g. the dataset card) ride the same guarded commit; cloned per attempt, so a conflict retry
+/// e.g. the dataset card) ride the commit of the manifests; cloned per attempt, so a conflict retry
 /// re-attaches them. Returns [`Written::Committed`] with the new commit oid, the resulting
 /// unindexed-row backlog (the largest across the dataset's indexes — what `push` thresholds on) and
 /// whether a text index exists, or [`Written::Conflict`] if the head moved first — a single
@@ -124,23 +127,90 @@ pub(crate) async fn write(
     same_model(&ds, model)?;
     write_rows(&mut ds, batches, model).await?;
 
-    let mut files = captured_files(&wrapper);
+    let files = captured_files(&wrapper);
     let unindexed = dataset::max_unindexed_rows(&ds).await;
     let text_indexed = dataset::sub_index_counts(&ds).await?.contains_key(dataset::FTS_INDEX);
-    for (path, body) in extra_files {
-        files.insert(path.clone(), body.clone());
-    }
 
-    let (ops, _dir) = write_ops(&files)?;
-    match send_commit(repo, ops, Some(parent), rev, message).await {
-        Ok(info) => Ok(Written::Committed {
-            oid: info.commit_oid.unwrap_or_else(|| "?".to_string()),
+    let parts = commit_parts(files, extra_files);
+    if parts.len() > 1 {
+        let files: usize = parts.iter().map(BTreeMap::len).sum();
+        eprintln!("committing {files} files in {} parts…", parts.len());
+    }
+    Ok(match commit_chain(repo, rev, parts, parent, &message).await? {
+        Some(oid) => Written::Committed {
+            oid,
             unindexed,
             text_indexed,
-        }),
-        Err(e) if head_moved(&e) => Ok(Written::Conflict),
-        Err(e) => Err(anyhow::Error::new(e).context("data commit failed")),
+        },
+        None => Written::Conflict,
+    })
+}
+
+/// The files a write captured from Lance, `lance`, and the `extra` ones, in commits of at most
+/// [`MAX_COMMIT_OPS`]: one when they fit, else the data and deletion files first and the manifests,
+/// transactions and `extra` together last, so no manifest is committed before the files it names.
+fn commit_parts(lance: BTreeMap<String, Bytes>, extra: &BTreeMap<String, Bytes>) -> Vec<BTreeMap<String, Bytes>> {
+    let extra = extra.iter().map(|(path, body)| (path.clone(), body.clone()));
+    if lance.len() + extra.len() <= MAX_COMMIT_OPS {
+        return vec![lance.into_iter().chain(extra).collect()];
     }
+    let (mut last, data): (BTreeMap<_, _>, BTreeMap<_, _>) =
+        lance.into_iter().partition(|(path, _)| is_version_file(path));
+    last.extend(extra);
+    let mut parts = Vec::new();
+    let mut data = data.into_iter().peekable();
+    while data.peek().is_some() {
+        parts.push(data.by_ref().take(MAX_COMMIT_OPS).collect());
+    }
+    parts.push(last);
+    parts
+}
+
+/// Commit `parts` in order on `rev`, each guarded by the commit before it and the first by
+/// `parent`, so no other commit comes between them. The oid of the last, or `None` if the head
+/// moved. Every part but the last holds files no manifest names yet ([`commit_parts`]), so a moved
+/// head or a failed part discards those that reached the branch. A last part that fails may have
+/// gone through anyway: nothing is discarded then.
+async fn commit_chain(
+    repo: &HFRepository<RepoTypeDataset>,
+    rev: &str,
+    parts: Vec<BTreeMap<String, Bytes>>,
+    mut parent: String,
+    message: &str,
+) -> Result<Option<String>> {
+    let total = parts.len();
+    let mut staged: Vec<String> = Vec::new();
+    let mut parts = parts.into_iter().enumerate().peekable();
+    while let Some((i, part)) = parts.next() {
+        let last = parts.peek().is_none();
+        if !last {
+            staged.extend(part.keys().cloned());
+        }
+        let message = match total {
+            1 => message.to_string(),
+            _ => format!("{message} ({}/{total})", i + 1),
+        };
+        let (ops, _dir) = write_ops(&part)?;
+        let failed = match send_commit(repo, ops, Some(parent.clone()), rev, message.clone()).await {
+            Ok(info) => match info.commit_oid {
+                Some(oid) => {
+                    parent = oid;
+                    continue;
+                }
+                None if last => return Ok(Some("?".to_string())),
+                None => anyhow!("the Hub did not name the commit it made"),
+            },
+            Err(e) if head_moved(&e) => {
+                discard(repo, rev, staged, &message).await;
+                return Ok(None);
+            }
+            Err(e) if last => return Err(anyhow::Error::new(e).context("data commit failed")),
+            Err(e) => anyhow::Error::new(e).context("data commit failed"),
+        };
+        discard(repo, rev, staged, &message).await;
+        return Err(failed);
+    }
+    Ok(Some(parent))
 }
 
 /// Append `batches` to `ds`, and add them to its language counts.
@@ -1303,6 +1373,42 @@ mod tests {
         assert_eq!(rows[1].tool_use_id.as_deref(), Some("c1"));
         assert_eq!(rows[1].model.as_deref(), Some("Qwen/Qwen3.8-27B"));
         assert_eq!(rows[1].is_error, Some(true));
+    }
+
+    #[test]
+    fn a_write_of_too_many_files_for_one_commit_goes_in_parts_manifests_last() {
+        let file = |path: &str| (path.to_string(), Bytes::from_static(b"x"));
+        let card = BTreeMap::from([file("README.md")]);
+        let lance = |deletions: usize| -> BTreeMap<String, Bytes> {
+            (0..deletions)
+                .map(|i| file(&format!("lancedb/chunks.lance/_deletions/{i}-1-x.arrow")))
+                .chain([
+                    file("lancedb/chunks.lance/data/a.lance"),
+                    file("lancedb/chunks.lance/_versions/2.manifest"),
+                    file("lancedb/chunks.lance/_transactions/1-a.txn"),
+                ])
+                .collect()
+        };
+
+        let one = commit_parts(lance(10), &card);
+        assert_eq!(one.len(), 1, "files that fit in one commit go in one");
+        assert_eq!(one[0].len(), 14);
+
+        let parts = commit_parts(lance(150), &card);
+        assert!(parts.iter().all(|part| part.len() <= MAX_COMMIT_OPS));
+        let (last, data) = parts.split_last().unwrap();
+        assert_eq!(
+            last.keys().collect::<Vec<_>>(),
+            [
+                "README.md",
+                "lancedb/chunks.lance/_transactions/1-a.txn",
+                "lancedb/chunks.lance/_versions/2.manifest"
+            ],
+            "the manifests go last, with the card"
+        );
+        let data: Vec<&String> = data.iter().flat_map(BTreeMap::keys).collect();
+        assert_eq!(data.len(), 151);
+        assert!(data.iter().all(|path| !is_version_file(path)));
     }
 
     #[test]
