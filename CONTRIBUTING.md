@@ -153,12 +153,12 @@ funes asks for confirmation before running your bundle's setup.
 | File | Role |
 | --- | --- |
 | `manifest.json` | What the integration declares — the fields below. |
-| `setup` | An executable, which funes runs on Linux and macOS. `setup add [MEMORY]` wires funes into the agent, bound to `MEMORY` when given (an `<org>/<repo>` shorthand or an `hf://…` URI; absent is the local memory); `setup remove` undoes it. A non-zero exit fails the command. |
+| `setup` | An executable, which funes runs on Linux and macOS. `setup add [MEMORY]` wires funes into the agent, bound to `MEMORY` when given (an `<org>/<repo>` shorthand or an `hf://…` URI; absent is the local memory); `setup remove` undoes it. `setup sessions DIR` gives the agent's sessions back, as below. A non-zero exit fails the command. |
 | `setup.ps1` | The same for Windows: funes runs it with Windows PowerShell 5.1, and hands it its paths spelled with `/`. An integration without one does not install on Windows. |
 
 | Field | |
 | --- | --- |
-| `contract_version` | The contract this section describes, `1`. funes refuses a mismatch before running anything, pointing at `funes update`. |
+| `contract_version` | The version of the contract this section describes. funes refuses a mismatch before running anything, pointing at `funes update`. |
 | `id` | The directory name, lowercase `[a-z0-9_-]`; it names the installation and its spool. |
 | `label` | The agent's name as a human writes it. |
 | `repo` | Where it is published from, `<publisher>/<name>`. The publisher and the `id` are what the package is: funes will not put one publisher's files where another's are installed — `funes remove <id>` first says you mean to replace it. |
@@ -187,6 +187,12 @@ rename it into place, with the temporary name off `.jsonl` (see [funes-jsonl.md]
 The hook then runs `funes index --harness <id>`, one budgeted step over the spool. It exits 75
 (`EX_TEMPFAIL`) when another funes holds the memory: the next turn's run catches up, so that exit
 is no failure.
+
+`setup sessions DIR` writes every session the agent holds into `DIR`: one turns file per session,
+named and converted as for the spool, and nothing elsewhere.
+[`funes reindex`](docs/index.md#reindexing) runs it while it holds the memory, so the setup must not
+run a funes command that writes. A non-zero exit leaves the agent's sessions as stored. An
+integration that converts nothing writes nothing and exits zero.
 
 The maintained ones register `$FUNES_BIN mcp [MEMORY]` as the agent's MCP server, convert the
 agent's history into the spool at install, and install automation that converts each finished

@@ -1,8 +1,8 @@
 //! The registry of agent integrations: where one lives, what it declares, and how funes runs it.
 //!
 //! An integration is a directory `<root>/<id>/` holding a `manifest.json` and a setup, the file
-//! [`SETUP`] names, run with `add [MEMORY]` or `remove` and with `$FUNES_BIN`, `$FUNES_HOME` and
-//! `$FUNES_AGENT_ID` in its environment.
+//! [`SETUP`] names, run with `add [MEMORY]`, `remove` or `sessions <DIR>` and with `$FUNES_BIN`,
+//! `$FUNES_HOME` and `$FUNES_AGENT_ID` in its environment.
 
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{SecondsFormat, Utc};
@@ -18,9 +18,9 @@ use crate::hub;
 use crate::traces::spool;
 
 /// The integration contract this funes speaks.
-pub const CONTRACT_VERSION: u32 = 1;
+pub const CONTRACT_VERSION: u32 = 2;
 
-/// The setup every integration provides, run with `add [MEMORY]` or `remove`.
+/// The setup every integration provides, run with `add [MEMORY]`, `remove` or `sessions <DIR>`.
 pub use os::SETUP;
 
 /// What the registry asks of the platform, on Unix: a file's permission bits say who may write it
@@ -608,6 +608,11 @@ impl Integration {
     /// Remove funes from the agent.
     pub fn remove(&self) -> Result<()> {
         self.run(&["remove"])
+    }
+
+    /// Write every session the agent holds into `dir`, one turns file each.
+    pub fn sessions(&self, dir: &Path) -> Result<()> {
+        self.run(&["sessions", &os::for_setup(dir).to_string_lossy()])
     }
 
     /// Exec `setup` with the contract's environment. A non-zero exit fails the command.
