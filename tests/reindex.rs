@@ -11,13 +11,11 @@
 
 mod support;
 
-use funes::agents::registry::{self, Files, Installed, Manifest, Origin};
+use funes::agents::registry;
 use funes::chunk::Chunk;
 use funes::memory::dataset;
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
@@ -79,33 +77,6 @@ fn index(home: &Path, funes_home: &Path, sessions: &[(&str, String)]) {
         fs::write(dir.join(format!("{id}.funes.jsonl")), turns).unwrap();
     }
     support::assert_success(&funes(home, funes_home, &["index", "--yes", dir.to_str().unwrap()]));
-}
-
-/// Install the integration `id`, its `setup` running `body`, and record it as funes records what
-/// it installs.
-fn install(home: &Path, id: &str, body: &str) {
-    let root = home.join(".funes/agents");
-    let agent = root.join(id);
-    fs::create_dir_all(&agent).unwrap();
-    let manifest = serde_json::json!({
-        "contract_version": registry::CONTRACT_VERSION,
-        "id": id,
-        "label": id,
-        "repo": format!("acme/funes-{id}"),
-    })
-    .to_string();
-    let setup = format!("#!/bin/sh\n{body}\n");
-    let mut files = Files::new();
-    for (name, text) in [("manifest.json", &manifest), (registry::SETUP, &setup)] {
-        fs::write(agent.join(name), text).unwrap();
-        files.insert(name.to_string(), hex::encode(Sha256::digest(text.as_bytes())));
-    }
-    fs::set_permissions(agent.join(registry::SETUP), fs::Permissions::from_mode(0o755)).unwrap();
-    let declared: Manifest = serde_json::from_str(&manifest).unwrap();
-    let origin = Origin::Directory {
-        path: home.join("source").join(id),
-    };
-    registry::record(&root, &Installed::new(&declared, origin, files)).unwrap();
 }
 
 /// A `setup` whose `sessions DIR` gives back the turns file at `file`.
@@ -183,7 +154,7 @@ async fn a_reindex_rebuilds_the_sessions_given_back_and_keeps_the_rest() {
     let reworded = ["parsing transcripts into turns", "a reply worded anew", &grown];
     fs::write(&given, session("given", &reworded, cwd, Some(model))).unwrap();
     fs::remove_dir_all(&checkout).unwrap();
-    install(&home, "clyde", &gives_back(&given));
+    support::install_integration(&home, "clyde", &gives_back(&given));
 
     let out = funes(&home, &funes_home, &["reindex"]);
     support::assert_success(&out);
@@ -262,7 +233,7 @@ async fn an_integration_that_cannot_give_its_sessions_back_keeps_them_as_stored(
     fs::write(&waiting, session("old", &text, "/nowhere", None)).unwrap();
 
     // With nothing given back there is nothing to rebuild.
-    install(&home, "old", OLD_SETUP);
+    support::install_integration(&home, "old", OLD_SETUP);
     let out = funes(&home, &funes_home, &["reindex"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
@@ -284,7 +255,7 @@ async fn an_integration_that_cannot_give_its_sessions_back_keeps_them_as_stored(
         "[ \"$1\" = sessions ] || exit 64\necho '{{' >\"$2/broken.funes.jsonl\"\ncp '{}' \"$2/given.jsonl\"",
         given.display()
     );
-    install(&home, "clyde", &unreadable);
+    support::install_integration(&home, "clyde", &unreadable);
     let out = funes(&home, &funes_home, &["reindex"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
@@ -297,7 +268,7 @@ async fn an_integration_that_cannot_give_its_sessions_back_keeps_them_as_stored(
     assert!(!funes_home.join("reindex").exists(), "the work directory is removed");
 
     // It gives its session back: it is rebuilt, and the run still fails.
-    install(&home, "clyde", &gives_back(&given));
+    support::install_integration(&home, "clyde", &gives_back(&given));
     let out = funes(&home, &funes_home, &["reindex"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
@@ -329,8 +300,8 @@ async fn an_integration_funes_cannot_vouch_for_is_refused_before_any_setup_runs(
 
     // clyde's setup runs before stray's, and stray's changed since funes installed it.
     let ran = tmp.path().join("ran");
-    install(&home, "clyde", &format!("touch '{}'", ran.display()));
-    install(&home, "stray", "exit 0");
+    support::install_integration(&home, "clyde", &format!("touch '{}'", ran.display()));
+    support::install_integration(&home, "stray", "exit 0");
     let stray = home.join(".funes/agents/stray").join(registry::SETUP);
     fs::write(&stray, "#!/bin/sh\nexit 0\n# changed\n").unwrap();
 
@@ -381,7 +352,7 @@ async fn a_turn_given_back_with_nothing_to_index_is_dropped() {
     let quiet = edited(&session("quiet", &texts, "/nowhere", None), empty(&[1]));
     fs::write(back.join("quiet.funes.jsonl"), quiet).unwrap();
     let setup = format!("[ \"$1\" = sessions ] || exit 64\ncp '{}'/* \"$2/\"", back.display());
-    install(&home, "clyde", &setup);
+    support::install_integration(&home, "clyde", &setup);
     let out = funes(&home, &funes_home, &["reindex"]);
     support::assert_success(&out);
     let summary = String::from_utf8_lossy(&out.stdout);
@@ -430,7 +401,7 @@ async fn a_memory_written_before_the_later_columns_is_reindexed() {
 
     let given = tmp.path().join("given.funes.jsonl");
     fs::write(&given, session("given", &text, "/nowhere", Some("Qwen/Qwen3.8-27B"))).unwrap();
-    install(&home, "clyde", &gives_back(&given));
+    support::install_integration(&home, "clyde", &gives_back(&given));
     let out = funes(&home, &funes_home, &["reindex"]);
     support::assert_success(&out);
     let summary = String::from_utf8_lossy(&out.stdout);
@@ -504,7 +475,7 @@ async fn a_spool_file_waiting_when_the_run_starts_is_dropped_if_its_session_is_g
         since.display(),
         spool.join("ahead.funes.jsonl").display()
     );
-    install(&home, "clyde", &setup);
+    support::install_integration(&home, "clyde", &setup);
     let out = funes(&home, &funes_home, &["reindex"]);
     support::assert_success(&out);
     let err = String::from_utf8_lossy(&out.stderr);
@@ -575,7 +546,7 @@ async fn a_rebuilt_session_keeps_its_rows_unless_it_changed() {
     });
     fs::write(back.join("longer.funes.jsonl"), longer).unwrap();
     let setup = format!("[ \"$1\" = sessions ] || exit 64\ncp '{}'/* \"$2/\"", back.display());
-    install(&home, "clyde", &setup);
+    support::install_integration(&home, "clyde", &setup);
     let out = funes(&home, &funes_home, &["reindex"]);
     support::assert_success(&out);
     let summary = String::from_utf8_lossy(&out.stdout);
@@ -627,7 +598,7 @@ async fn a_session_that_only_grew_keeps_its_rows_and_leaves_the_new_ones_to_embe
     let given = tmp.path().join("grown.funes.jsonl");
     let grown = [texts[0], texts[1], "a turn written since"];
     fs::write(&given, session("grown", &grown, "/nowhere", None)).unwrap();
-    install(&home, "clyde", &gives_back(&given));
+    support::install_integration(&home, "clyde", &gives_back(&given));
     let out = funes(&home, &funes_home, &["reindex"]);
     support::assert_success(&out);
     let summary = String::from_utf8_lossy(&out.stdout);

@@ -229,6 +229,39 @@ impl Drop for ScratchRepo {
     }
 }
 
+/// Install the integration `id` under `home`, its `setup` a shell script running `body`, and record
+/// it as funes records what it installs, so it runs with nothing asked of a terminal.
+#[cfg(unix)]
+pub fn install_integration(home: &Path, id: &str, body: &str) {
+    use funes::agents::registry::{self, Files, Installed, Manifest, Origin};
+    use sha2::{Digest, Sha256};
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = home.join(".funes/agents");
+    let agent = root.join(id);
+    std::fs::create_dir_all(&agent).unwrap();
+    let manifest = serde_json::json!({
+        "contract_version": registry::CONTRACT_VERSION,
+        "id": id,
+        "label": id,
+        "repo": format!("acme/funes-{id}"),
+    })
+    .to_string();
+    let setup = format!("#!/bin/sh\n{body}\n");
+    let mut files = Files::new();
+    for (name, text) in [("manifest.json", &manifest), (registry::SETUP, &setup)] {
+        std::fs::write(agent.join(name), text).unwrap();
+        files.insert(name.to_string(), hex::encode(Sha256::digest(text.as_bytes())));
+    }
+    let executable = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(agent.join(registry::SETUP), executable).unwrap();
+    let declared: Manifest = serde_json::from_str(&manifest).unwrap();
+    let origin = Origin::Directory {
+        path: home.join("source").join(id),
+    };
+    registry::record(&root, &Installed::new(&declared, origin, files)).unwrap();
+}
+
 pub fn files_containing(dir: &Path, needle: &str) -> Vec<PathBuf> {
     walkdir::WalkDir::new(dir)
         .into_iter()
