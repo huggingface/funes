@@ -12,7 +12,7 @@ on **how much traction they have** — so the comparison is grounded, not abstra
 | Language / footprint | Single Rust binary | TS/JS on Node + Bun; local HTTP worker | Python & TS SDK (+ Docker server / cloud) |
 | Ingest | **Deterministic — no LLM** (parse → chunk → embed) | LLM makes semantic summaries + tool-use observations | LLM extraction — one call distills a turn into "memories" |
 | Kept unit | The **verbatim passage** | Distilled summaries / observations | Distilled facts ("memories") |
-| Memory model | Append-only, immutable | Derived, LLM-compressed summaries | Append-only (v3, Apr 2026; earlier versions reconciled ADD/UPDATE/DELETE) |
+| Memory model | Verbatim traces | Derived, LLM-compressed summaries | Append-only (v3, Apr 2026; earlier versions reconciled ADD/UPDATE/DELETE) |
 | Provenance | **Exact & verbatim** (`session_id` + `turn_uuid`) | Observation IDs — cite the summary, not the raw turn | None described |
 | Retrieval | vector + BM25 → RRF → **cross-encoder rerank** | FTS5 + Chroma hybrid; progressive disclosure (search → timeline → get) | semantic + BM25 + entity, fused + temporal reasoning (no rerank noted) |
 | Delivery | **Pulled only** — never injected | Injected via hooks + queryable | Pulled via SDK/API; the app decides when to inject |

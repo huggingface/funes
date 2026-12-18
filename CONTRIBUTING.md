@@ -25,7 +25,7 @@ a real use of funes.
 ## Before you build a feature
 
 Open an issue describing the **problem** before investing time in an implementation. funes is
-built on a small set of deliberate, load-bearing constraints — append-only storage, no LLM in
+built on a small set of deliberate, load-bearing constraints — verbatim traces, no LLM in
 the ingest path, local-first, recall pulled rather than injected — documented in
 [docs/RATIONALE.md](docs/RATIONALE.md). A feature that fights one of these (LLM summarization
 at ingest, mutable "facts", proactive memory injection) is a different product, not a missing
