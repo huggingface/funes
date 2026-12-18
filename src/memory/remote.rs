@@ -122,25 +122,7 @@ pub(crate) async fn write(
     let parent = head_oid(repo, rev).await?;
     let (mut ds, wrapper) = open_capturing(dataset_uri, storage_options).await?;
     same_model(&ds, model)?;
-
-    let schema = dataset::schema(model);
-    let batches = dataset::restamped(&schema, batches)?;
-    // Counts that miss rows stay as they are: recounting them would read the whole remote.
-    let rows = dataset::count_rows(&ds, None).await? as u64;
-    let mut languages = dataset::languages(&ds).filter(|languages| languages.rows == rows);
-    if let Some(languages) = &mut languages {
-        for batch in &batches {
-            languages.add(batch);
-        }
-    }
-    dataset::ensure_columns(&mut ds, &schema).await?;
-    let reader = RecordBatchIterator::new(batches.into_iter().map(Ok), schema);
-    ds.append(reader, None)
-        .await
-        .context("appending to the remote dataset")?;
-    if let Some(languages) = &languages {
-        dataset::stamp_languages(&mut ds, languages).await?;
-    }
+    write_rows(&mut ds, batches, model).await?;
 
     let mut files = captured_files(&wrapper);
     let unindexed = dataset::max_unindexed_rows(&ds).await;
@@ -159,6 +141,29 @@ pub(crate) async fn write(
         Err(e) if head_moved(&e) => Ok(Written::Conflict),
         Err(e) => Err(anyhow::Error::new(e).context("data commit failed")),
     }
+}
+
+/// Append `batches` to `ds`, and add them to its language counts.
+async fn write_rows(ds: &mut Dataset, batches: Vec<RecordBatch>, model: EmbeddingModel) -> Result<()> {
+    let schema = dataset::schema(model);
+    let batches = dataset::restamped(&schema, batches)?;
+    // Counts that miss rows stay as they are: recounting them would read the whole remote.
+    let rows = dataset::count_rows(ds, None).await? as u64;
+    let mut languages = dataset::languages(ds).filter(|languages| languages.rows == rows);
+    if let Some(languages) = &mut languages {
+        for batch in &batches {
+            languages.add(batch);
+        }
+    }
+    dataset::ensure_columns(ds, &schema).await?;
+    let reader = RecordBatchIterator::new(batches.into_iter().map(Ok), schema);
+    ds.append(reader, None)
+        .await
+        .context("appending to the remote dataset")?;
+    if let Some(languages) = &languages {
+        dataset::stamp_languages(ds, languages).await?;
+    }
+    Ok(())
 }
 
 /// Refuse `model` when it differs from `ds`'s embedding model.
