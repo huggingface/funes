@@ -10,6 +10,7 @@
 
 mod support;
 
+use funes::agents::registry::CONTRACT_VERSION;
 use funes::inference::EmbeddingModel;
 use funes::memory::dataset;
 use std::fs;
@@ -308,7 +309,7 @@ fn an_integration_supplied_outside_the_checkout_is_refreshed_each_run_and_remove
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    let source = bundle(&home.join("integrations/clyde"), "clyde", 1, "v1");
+    let source = bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "v1");
     let installed = home.join(".funes/agents/clyde");
 
     // Provisioned from `$FUNES_INTEGRATIONS`, confirmed as such, and run from the installed copy.
@@ -320,7 +321,7 @@ fn an_integration_supplied_outside_the_checkout_is_refreshed_each_run_and_remove
     assert_eq!(fs::read_to_string(installed.join("state")).unwrap(), "kept");
 
     // A changed source is what the next run executes; what setup keeps beside itself survives.
-    bundle(&source, "clyde", 1, "v2");
+    bundle(&source, "clyde", CONTRACT_VERSION, "v2");
     fs::remove_file(&log).unwrap();
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
@@ -345,7 +346,7 @@ fn another_publishers_integration_replaces_an_installed_one_only_after_its_remov
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    let source = bundle(&home.join("integrations/clyde"), "clyde", 1, "v1");
+    let source = bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "v1");
     let installed = home.join(".funes/agents/clyde");
     let record = home.join(".funes/agents/clyde.json");
     let recorded = || -> serde_json::Value { serde_json::from_str(&fs::read_to_string(&record).unwrap()).unwrap() };
@@ -353,7 +354,7 @@ fn another_publishers_integration_replaces_an_installed_one_only_after_its_remov
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
     let first = recorded();
-    assert_eq!(first["contract_version"], 1);
+    assert_eq!(first["contract_version"], CONTRACT_VERSION);
     assert_eq!(first["id"], "clyde");
     assert_eq!(first["repo"], "example/clyde");
     assert_eq!(first["version"], "1.0.0");
@@ -366,7 +367,7 @@ fn another_publishers_integration_replaces_an_installed_one_only_after_its_remov
     assert!(first["installed_at"].is_string(), "{first}");
 
     // Another publisher's clyde at the same source: refused before setup, before a byte moves.
-    bundle_published_by(&source, "clyde", "other/clyde", 1, "v2");
+    bundle_published_by(&source, "clyde", "other/clyde", CONTRACT_VERSION, "v2");
     fs::remove_file(&log).unwrap();
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde"]);
     let transcript = String::from_utf8_lossy(&out.stdout);
@@ -411,7 +412,7 @@ fn an_integration_installs_from_a_directory_named_on_the_command_line() {
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
     fs::create_dir_all(&home).unwrap();
-    let elsewhere = bundle(&tmp.path().join("elsewhere/clyde"), "clyde", 1, "named");
+    let elsewhere = bundle(&tmp.path().join("elsewhere/clyde"), "clyde", CONTRACT_VERSION, "named");
     let from = elsewhere.to_str().unwrap();
 
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde", "--from", from]);
@@ -438,7 +439,7 @@ fn an_integration_installs_from_a_directory_named_on_the_command_line() {
     );
 
     // Another directory's files, off a terminal: refused, naming the same.
-    let other = bundle(&tmp.path().join("other/clyde"), "clyde", 1, "other");
+    let other = bundle(&tmp.path().join("other/clyde"), "clyde", CONTRACT_VERSION, "other");
     fs::remove_file(&log).unwrap();
     let out = funes(
         &home,
@@ -464,7 +465,7 @@ fn a_relative_source_is_recorded_absolute() {
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
     fs::create_dir_all(&home).unwrap();
-    let elsewhere = bundle(&tmp.path().join("elsewhere/clyde"), "clyde", 1, "");
+    let elsewhere = bundle(&tmp.path().join("elsewhere/clyde"), "clyde", CONTRACT_VERSION, "");
 
     let out = funes_at_a_terminal_in(
         tmp.path(),
@@ -490,7 +491,7 @@ fn a_bare_re_add_keeps_the_memory_bound_and_a_named_one_changes_nothing() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    bundle(&home.join("integrations/clyde"), "clyde", 1, "");
+    bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "");
     fs::create_dir_all(home.join(".clyde")).unwrap();
     fs::write(home.join(".clyde/history.funes.jsonl"), format!("{HISTORY}\n")).unwrap();
     let binding = funes_home.join("bound");
@@ -559,7 +560,7 @@ fn a_setup_that_fails_leaves_the_host_bound_as_asked() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    let source = bundle(&home.join("integrations/clyde"), "clyde", 1, "");
+    let source = bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "");
     fs::create_dir_all(home.join(".clyde")).unwrap();
     fs::write(home.join(".clyde/history.funes.jsonl"), format!("{HISTORY}\n")).unwrap();
     let binding = funes_home.join("bound");
@@ -608,7 +609,7 @@ fn a_failed_first_push_still_records_the_install() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    bundle(&home.join("integrations/clyde"), "clyde", 1, "v1");
+    bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "v1");
     fs::create_dir_all(home.join(".clyde")).unwrap();
     fs::write(home.join(".clyde/history.funes.jsonl"), format!("{HISTORY}\n")).unwrap();
     let record = home.join(".funes/agents/clyde.json");
@@ -680,7 +681,7 @@ fn an_installed_integration_runs_as_installed_and_unasked_until_it_changes() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    let source = bundle(&home.join("integrations/clyde"), "clyde", 1, "v1");
+    let source = bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "v1");
     let installed = home.join(".funes/agents/clyde");
     let record = home.join(".funes/agents/clyde.json");
     // A history to seed, so the adds after the first are not first adds and run unattended.
@@ -700,7 +701,7 @@ fn an_installed_integration_runs_as_installed_and_unasked_until_it_changes() {
     assert!(fs::read_to_string(&log).unwrap().starts_with("v1\nadd\n"));
 
     // A newer source is not fetched for it…
-    bundle(&source, "clyde", 1, "v2");
+    bundle(&source, "clyde", CONTRACT_VERSION, "v2");
     fs::remove_file(&log).unwrap();
     let out = funes_pinned(&home, &funes_home, &log, &["add", "clyde"]);
     assert!(out.status.success(), "{}", stderr(&out));
@@ -750,7 +751,7 @@ fn a_fifth_integration_seeds_and_drains_its_spool_under_its_own_facet() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    install(&home, "clyde", 1);
+    install(&home, "clyde", CONTRACT_VERSION);
     fs::create_dir_all(home.join(".clyde")).unwrap();
     fs::write(home.join(".clyde/history.funes.jsonl"), format!("{HISTORY}\n")).unwrap();
 
@@ -807,7 +808,7 @@ fn a_first_add_answered_multilingual_creates_a_multilingual_memory() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    install(&home, "clyde", 1);
+    install(&home, "clyde", CONTRACT_VERSION);
     fs::create_dir_all(home.join(".clyde")).unwrap();
     fs::write(home.join(".clyde/history.funes.jsonl"), format!("{HISTORY}\n")).unwrap();
 
@@ -832,7 +833,7 @@ async fn a_bound_memory_gives_its_model_and_refuses_another() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    install(&home, "clyde", 1);
+    install(&home, "clyde", CONTRACT_VERSION);
     fs::create_dir_all(home.join(".clyde")).unwrap();
     fs::write(home.join(".clyde/history.funes.jsonl"), format!("{HISTORY}\n")).unwrap();
     let (e5, bge) = (tmp.path().join("e5-memory"), tmp.path().join("bge-memory"));
@@ -866,7 +867,7 @@ fn an_empty_bound_memory_gives_its_model() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    install(&home, "clyde", 1);
+    install(&home, "clyde", CONTRACT_VERSION);
     fs::create_dir_all(home.join(".clyde")).unwrap();
     fs::write(home.join(".clyde/history.funes.jsonl"), format!("{HISTORY}\n")).unwrap();
     // The memory `funes index --multilingual` leaves on another home: no rows, a model.
@@ -917,7 +918,7 @@ fn an_unreachable_bound_memory_stops_only_a_first_add() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    install(&home, "clyde", 1);
+    install(&home, "clyde", CONTRACT_VERSION);
     fs::create_dir_all(home.join(".clyde")).unwrap();
     fs::write(home.join(".clyde/history.funes.jsonl"), format!("{HISTORY}\n")).unwrap();
     let add_offline = || {
@@ -951,7 +952,7 @@ fn a_first_add_in_another_language_than_english_defaults_to_multilingual() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    install(&home, "clyde", 1);
+    install(&home, "clyde", CONTRACT_VERSION);
     fs::create_dir_all(home.join(".clyde")).unwrap();
     fs::write(home.join(".clyde/history.funes.jsonl"), format!("{HISTORY}\n")).unwrap();
 
@@ -974,7 +975,7 @@ fn an_empty_memory_still_gets_the_first_index() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    install(&home, "clyde", 1);
+    install(&home, "clyde", CONTRACT_VERSION);
     fs::create_dir_all(home.join(".clyde")).unwrap();
     fs::write(home.join(".clyde/history.funes.jsonl"), format!("{HISTORY}\n")).unwrap();
 
@@ -1009,12 +1010,14 @@ fn declining_the_first_index_installs_nothing() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    bundle(&home.join("integrations/clyde"), "clyde", 1, "");
+    bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "");
     fs::create_dir_all(home.join(".clyde")).unwrap();
     fs::write(home.join(".clyde/history.funes.jsonl"), format!("{HISTORY}\n")).unwrap();
-    let installed = install(&home, "clyde", 1);
-    let previous = r#"{"contract_version":1,"id":"clyde","label":"Clyde as installed","repo":"example/clyde"}"#;
-    fs::write(installed.join("manifest.json"), previous).unwrap();
+    let installed = install(&home, "clyde", CONTRACT_VERSION);
+    let previous = format!(
+        r#"{{"contract_version":{CONTRACT_VERSION},"id":"clyde","label":"Clyde as installed","repo":"example/clyde"}}"#
+    );
+    fs::write(installed.join("manifest.json"), &previous).unwrap();
 
     let out = funes_at_a_terminal_answering(&home, &funes_home, &log, &["add", "clyde"], DECLINE_INDEX);
     let transcript = String::from_utf8_lossy(&out.stdout);
@@ -1040,7 +1043,7 @@ fn an_abandoned_first_install_leaves_nothing_in_the_registry() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    bundle(&home.join("integrations/clyde"), "clyde", 1, "");
+    bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "");
     let installed = home.join(".funes/agents/clyde");
 
     let out = funes_at_a_terminal_answering(&home, &funes_home, &log, &["add", "clyde"], DECLINE_TRUST);
@@ -1078,7 +1081,7 @@ fn a_setup_that_failed_is_recorded_and_removes_unasked() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    let source = bundle(&home.join("integrations/clyde"), "clyde", 1, "");
+    let source = bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "");
     let mut setup = fs::read_to_string(source.join("setup")).unwrap();
     setup.push_str("[ \"$1\" != add ] || exit 7\n");
     fs::write(source.join("setup"), setup).unwrap();
@@ -1107,7 +1110,7 @@ fn an_installed_only_integration_adds_and_removes_once_trusted_at_a_terminal() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    let dir = install(&home, "clyde", 1);
+    let dir = install(&home, "clyde", CONTRACT_VERSION);
     let memory = tmp.path().join("team-memory");
     // What a hook from before this install left when it asked for a spool nothing wrote.
     let stamp = funes_home.join("spool/clyde.missing");
@@ -1172,7 +1175,7 @@ fn an_installed_only_integration_reaches_the_trust_confirmation() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    let dir = install(&home, "clyde", 1);
+    let dir = install(&home, "clyde", CONTRACT_VERSION);
 
     // Resolved from its installed copy, which funes can't vouch for, so off a terminal the run
     // stops at the confirmation — before setup and before any memory bootstrap.
@@ -1200,12 +1203,15 @@ fn an_invalid_installed_integration_fails_before_anything_runs() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    install(&home, "clyde", 2);
+    install(&home, "clyde", CONTRACT_VERSION + 1);
 
     let out = funes(&home, &funes_home, &log, &["add", "clyde"]);
     assert!(!out.status.success());
     let err = stderr(&out);
-    assert!(err.contains("contract version 2"), "{err}");
+    assert!(
+        err.contains(&format!("contract version {}", CONTRACT_VERSION + 1)),
+        "{err}"
+    );
     assert!(!err.contains("Trust it?"), "refused before the confirmation: {err}");
     assert!(!log.exists(), "setup did not run");
     assert!(!funes_home.exists(), "no memory bootstrap started");
@@ -1219,7 +1225,7 @@ fn update_runs_setup_only_for_changed_files_and_keeps_the_binding() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    let source = bundle(&home.join("integrations/clyde"), "clyde", 1, "v1");
+    let source = bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "v1");
     let memory = tmp.path().join("team-memory");
     let memory = memory.to_str().unwrap();
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde", memory]);
@@ -1233,7 +1239,7 @@ fn update_runs_setup_only_for_changed_files_and_keeps_the_binding() {
     assert!(!stderr(&out).contains("could not be updated"), "{}", stderr(&out));
     assert!(!log.exists(), "setup did not run");
 
-    bundle(&source, "clyde", 1, "v2");
+    bundle(&source, "clyde", CONTRACT_VERSION, "v2");
     release(&source, "1.1.0");
     let out = update(&home, &funes_home, &log, Some(&integrations), true);
     let transcript = String::from_utf8_lossy(&out.stdout);
@@ -1257,13 +1263,13 @@ fn a_refused_refresh_leaves_every_installed_file_unchanged() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    let source = bundle(&home.join("integrations/clyde"), "clyde", 1, "v1");
+    let source = bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "v1");
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
     let agents = home.join(".funes/agents");
     let installed = files_under(&agents);
 
-    bundle(&source, "clyde", 1, "v2");
+    bundle(&source, "clyde", CONTRACT_VERSION, "v2");
     release(&source, "1.1.0");
     let out = funes_at_a_terminal_answering(&home, &funes_home, &log, &["add", "clyde"], DECLINE_TRUST);
     let transcript = String::from_utf8_lossy(&out.stdout);
@@ -1287,7 +1293,7 @@ fn update_puts_back_an_installed_file_changed_since() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    let source = bundle(&home.join("integrations/clyde"), "clyde", 1, "v1");
+    let source = bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "v1");
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 
@@ -1311,8 +1317,8 @@ fn a_refused_integration_update_leaves_it_as_installed_and_the_others_to_theirs(
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    let clyde = bundle(&home.join("integrations/clyde"), "clyde", 1, "");
-    bundle(&home.join("integrations/dotty"), "dotty", 1, "");
+    let clyde = bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "");
+    bundle(&home.join("integrations/dotty"), "dotty", CONTRACT_VERSION, "");
     for id in ["clyde", "dotty"] {
         let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", id]);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
@@ -1339,12 +1345,12 @@ fn update_leaves_an_integration_named_with_from_as_installed() {
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
     fs::create_dir_all(&home).unwrap();
-    let elsewhere = bundle(&tmp.path().join("elsewhere/clyde"), "clyde", 1, "named");
+    let elsewhere = bundle(&tmp.path().join("elsewhere/clyde"), "clyde", CONTRACT_VERSION, "named");
     let from = elsewhere.to_str().unwrap();
     let out = funes_at_a_terminal(&home, &funes_home, &log, &["add", "clyde", "--from", from]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 
-    bundle(&elsewhere, "clyde", 1, "changed");
+    bundle(&elsewhere, "clyde", CONTRACT_VERSION, "changed");
     fs::remove_file(&log).unwrap();
     let out = update(&home, &funes_home, &log, None, false);
     assert!(!stderr(&out).contains("could not be updated"), "{}", stderr(&out));
@@ -1366,7 +1372,7 @@ fn update_brings_an_unrecorded_copy_to_its_source_or_leaves_it_as_placed() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    install(&home, "clyde", 1);
+    install(&home, "clyde", CONTRACT_VERSION);
     let integrations = home.join("integrations");
     fs::create_dir_all(&integrations).unwrap();
 
@@ -1379,7 +1385,7 @@ fn update_brings_an_unrecorded_copy_to_its_source_or_leaves_it_as_placed() {
     );
     assert!(!log.exists(), "setup did not run");
 
-    let source = bundle(&integrations.join("clyde"), "clyde", 1, "v2");
+    let source = bundle(&integrations.join("clyde"), "clyde", CONTRACT_VERSION, "v2");
     release(&source, "1.1.0");
     let out = update(&home, &funes_home, &log, Some(&integrations), true);
     let transcript = String::from_utf8_lossy(&out.stdout);
@@ -1402,8 +1408,8 @@ fn the_memory_bound_through_one_agent_is_the_hosts() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    bundle(&home.join("integrations/clyde"), "clyde", 1, "");
-    bundle(&home.join("integrations/dotty"), "dotty", 1, "");
+    bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "");
+    bundle(&home.join("integrations/dotty"), "dotty", CONTRACT_VERSION, "");
     let memory = tmp.path().join("team-memory");
     let memory = memory.to_str().unwrap();
     let bound = funes_home.join("bound");
@@ -1498,8 +1504,8 @@ fn bind_makes_every_installed_agent_follow() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    bundle(&home.join("integrations/clyde"), "clyde", 1, "");
-    bundle(&home.join("integrations/dotty"), "dotty", 1, "");
+    bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "");
+    bundle(&home.join("integrations/dotty"), "dotty", CONTRACT_VERSION, "");
     let memory = tmp.path().join("team-memory");
     let memory = memory.to_str().unwrap();
     let bound = funes_home.join("bound");
@@ -1617,7 +1623,7 @@ fn a_refused_hub_memory_stops_the_add_that_offered_it() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    bundle(&home.join("integrations/clyde"), "clyde", 1, "");
+    bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "");
     let script = home.join("answers.exp");
     fs::write(&script, ANSWER_YES_TO_THE_HUB).unwrap();
     let script = script.to_str().unwrap();
@@ -1678,7 +1684,7 @@ fn bind_local_forgets_the_older_notes_whatever_the_setups_do() {
     let home = tmp.path().join("home");
     let funes_home = tmp.path().join("funes");
     let log = tmp.path().join("setup.log");
-    let source = bundle(&home.join("integrations/clyde"), "clyde", 1, "");
+    let source = bundle(&home.join("integrations/clyde"), "clyde", CONTRACT_VERSION, "");
     let mut setup = fs::read_to_string(source.join("setup")).unwrap();
     setup.push_str("[ \"$1\" != add ] || exit 7\n");
     fs::write(source.join("setup"), setup).unwrap();

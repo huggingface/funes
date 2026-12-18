@@ -1370,7 +1370,7 @@ mod tests {
     fn a_setup_reached_through_a_link_is_refused() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("agents");
-        integration(&root, "pi", &manifest("pi", 1), "true");
+        integration(&root, "pi", &manifest("pi", CONTRACT_VERSION), "true");
         // A linked file is Unix's to test: a file symlink takes a privilege on Windows.
         #[cfg(unix)]
         {
@@ -1386,7 +1386,7 @@ mod tests {
 
         // A linked directory on the way is refused the same.
         let real = tmp.path().join("real-clyde");
-        integration(tmp.path(), "real-clyde", &manifest("clyde", 1), "true");
+        integration(tmp.path(), "real-clyde", &manifest("clyde", CONTRACT_VERSION), "true");
         link_dir(&real, &root.join("clyde"));
         let err = open(&root, "clyde").unwrap_err().to_string();
         assert!(err.contains("clyde is a symlink"), "{err}");
@@ -1394,7 +1394,7 @@ mod tests {
         // The top itself may be reached through a link: that is the user's own layout.
         let linked_root = tmp.path().join("agents-link");
         link_dir(&root, &linked_root);
-        integration(&root, "hermes", &manifest("hermes", 1), "true");
+        integration(&root, "hermes", &manifest("hermes", CONTRACT_VERSION), "true");
         open(&linked_root, "hermes").unwrap();
     }
 
@@ -1653,7 +1653,7 @@ mod tests {
         let theirs = integration(
             &tmp.path().join("theirs"),
             "pi",
-            r#"{"contract_version": 1, "id": "pi", "label": "pi", "repo": "other/pi"}"#,
+            &format!(r#"{{"contract_version": {CONTRACT_VERSION}, "id": "pi", "label": "pi", "repo": "other/pi"}}"#),
             "echo theirs",
         );
         let err = stage(&root, "pi", &theirs).unwrap_err();
@@ -1911,7 +1911,9 @@ mod tests {
         integration(
             root.path(),
             "pi",
-            r#"{"contract_version": 1, "id": "pi", "label": "pi", "repo": "acme/funes-pi", "version": "1.2.3"}"#,
+            &format!(
+                r#"{{"contract_version": {CONTRACT_VERSION}, "id": "pi", "label": "pi", "repo": "acme/funes-pi", "version": "1.2.3"}}"#
+            ),
             "true",
         );
         let declared = open(root.path(), "pi").unwrap().manifest;
@@ -1927,7 +1929,7 @@ mod tests {
                 root.path(),
                 "pi",
                 &format!(
-                    r#"{{"contract_version": 1, "id": "pi", "label": "pi", "repo": "acme/funes-pi", "version": "{version}"}}"#
+                    r#"{{"contract_version": {CONTRACT_VERSION}, "id": "pi", "label": "pi", "repo": "acme/funes-pi", "version": "{version}"}}"#
                 ),
                 "true",
             );
@@ -1938,7 +1940,7 @@ mod tests {
             integration(
                 root.path(),
                 "pi",
-                &format!(r#"{{"contract_version": 1, "id": "pi", "label": "pi", "repo": "{repo}"}}"#),
+                &format!(r#"{{"contract_version": {CONTRACT_VERSION}, "id": "pi", "label": "pi", "repo": "{repo}"}}"#),
                 "true",
             );
             let err = open(root.path(), "pi").unwrap_err().to_string();
@@ -1952,7 +1954,7 @@ mod tests {
         integration(
             root.path(),
             "pi",
-            r#"{"contract_version": 1, "id": "pi", "label": "Pi"}"#,
+            &format!(r#"{{"contract_version": {CONTRACT_VERSION}, "id": "pi", "label": "Pi"}}"#),
             "true",
         );
         let err = format!("{:#}", open(root.path(), "pi").unwrap_err());
@@ -1961,7 +1963,9 @@ mod tests {
         integration(
             root.path(),
             "pi",
-            r#"{"contract_version": 1, "id": "pi", "label": "Pi", "repo": "acme/b", "hook": "x"}"#,
+            &format!(
+                r#"{{"contract_version": {CONTRACT_VERSION}, "id": "pi", "label": "Pi", "repo": "acme/b", "hook": "x"}}"#
+            ),
             "true",
         );
         let err = format!("{:#}", open(root.path(), "pi").unwrap_err());

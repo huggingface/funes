@@ -5,6 +5,7 @@
 
 mod support;
 
+use funes::agents::registry::CONTRACT_VERSION;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -147,7 +148,9 @@ fn a_stale_install_is_said_on_every_read_until_funes_add_runs_again() {
     assert!(!stamp.exists(), "found, so no longer missing");
     fs::write(
         clyde.join("manifest.json"),
-        r#"{"contract_version": 1, "id": "clyde", "label": "Clyde", "repo": "acme/funes-clyde"}"#,
+        format!(
+            r#"{{"contract_version": {CONTRACT_VERSION}, "id": "clyde", "label": "Clyde", "repo": "acme/funes-clyde"}}"#
+        ),
     )
     .unwrap();
     let quiet = funes(&home, &funes_home, &["status"]);

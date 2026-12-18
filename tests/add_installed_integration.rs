@@ -93,10 +93,13 @@ fn an_installed_integration_is_added_and_removed_off_a_terminal() {
     }
 
     // The package, and the record funes writes of it once its source was confirmed at a terminal.
-    let manifest = r#"{"contract_version":1,"id":"clyde","label":"Clyde","repo":"example/clyde","version":"1.0.0"}"#;
+    let manifest = format!(
+        r#"{{"contract_version":{},"id":"clyde","label":"Clyde","repo":"example/clyde","version":"1.0.0"}}"#,
+        registry::CONTRACT_VERSION
+    );
     let mut files = Files::new();
     for (name, text, mode) in [
-        ("manifest.json", manifest, 0o644),
+        ("manifest.json", manifest.as_str(), 0o644),
         (registry::SETUP, SETUP, 0o755),
         ("history.funes.jsonl", HISTORY, 0o644),
     ] {
@@ -104,7 +107,7 @@ fn an_installed_integration_is_added_and_removed_off_a_terminal() {
         close(&dir.join(name), mode);
         files.insert(name.to_string(), hex::encode(Sha256::digest(text.as_bytes())));
     }
-    let declared: Manifest = serde_json::from_str(manifest).unwrap();
+    let declared: Manifest = serde_json::from_str(&manifest).unwrap();
     let origin = Origin::Directory {
         path: tmp.path().join("source"),
     };
