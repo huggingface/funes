@@ -73,12 +73,12 @@ jobs:
       # Its own cache, keyed by the image's Ubuntu: cargo's fingerprints don't see the image, and
       # its C objects are built against the image's glibc. Saved from main only, for pull requests
       # to restore.
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: cuda-ubuntu22.04
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
+      - uses: rui314/setup-mold@994fdadcbca47d3bda98b229de2e82f050bd4bdf # v1
 
       - name: Download model weights
         run: |

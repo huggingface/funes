@@ -158,7 +158,7 @@ jobs:
           rustup toolchain install --no-self-update
           rustup target add ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           # Keyed by profile: fat-LTO deps have different fingerprints than the fast profile's, so a
           # shared key would make each profile's build restore the other's artifacts and recompile.
@@ -168,7 +168,7 @@ jobs:
 
       # Faster, lower-memory linker — keeps the heavy lance link in budget. The action runs as
       # root inside the container (no sudo) and downloads with wget, installed above.
-      - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
+      - uses: rui314/setup-mold@994fdadcbca47d3bda98b229de2e82f050bd4bdf # v1
 
       # aarch64 is cross-compiled inside the same 22.04 container, so its sysroot pins the same
       # glibc 2.35 floor. gcc-aarch64-linux-gnu links the binary and (via the cc crate) builds
@@ -250,7 +250,7 @@ jobs:
           rustup toolchain install --no-self-update
           rustup target add aarch64-apple-darwin
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           key: release-aarch64-apple-darwin-${{ env.PROFILE }}
 
@@ -306,7 +306,7 @@ jobs:
           rustup toolchain install --no-self-update
           rustup target add x86_64-pc-windows-msvc
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           key: release-x86_64-pc-windows-msvc-${{ env.PROFILE }}
 

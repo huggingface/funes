@@ -56,7 +56,7 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           # One cache per OS (the key carries it), the Linux one shared with the integration job
           # (same deps under the ci profile) — fewer, smaller caches that survive GitHub's
@@ -64,7 +64,7 @@ jobs:
           shared-key: ci
 
       # Faster, lower-memory linker — keeps the heavy lance link in budget.
-      - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
+      - uses: rui314/setup-mold@994fdadcbca47d3bda98b229de2e82f050bd4bdf # v1
         if: runner.os == 'Linux'
 
       # What the Windows runner needs said before anything is built. hf-hub finds its cache from
@@ -202,11 +202,11 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           shared-key: ci
 
-      - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
+      - uses: rui314/setup-mold@994fdadcbca47d3bda98b229de2e82f050bd4bdf # v1
         if: runner.os == 'Linux'
 
       # expect drives `funes add` at a pty, so the tests can answer the prompts that are only
@@ -309,13 +309,13 @@ jobs:
       - name: Install Rust from rust-toolchain.toml
         run: rustup toolchain install --no-self-update
 
-      - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
           # Its own cache: the onnx feature set has different dependency fingerprints than the
           # default jobs' `ci` key, so sharing would evict one to store the other.
           shared-key: ci-onnx
 
-      - uses: rui314/setup-mold@da13e0b42e392e3a45d1215033a2270b849d7d36 # v1
+      - uses: rui314/setup-mold@994fdadcbca47d3bda98b229de2e82f050bd4bdf # v1
 
       # ONNX model files: the embedder in fastembed's own cache, and the reranker's ONNX export in
       # the HF cache, where funes downloads it. This job only runs on main, so save directly on miss.
