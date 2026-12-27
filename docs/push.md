@@ -86,7 +86,8 @@ funes looks for it on `PATH`, or at the path set by `FUNES_TRUFFLEHOG`; see
 transcripts no longer exist. It takes the local writer lock, reconstructs and scans every stored
 block, then makes one replacement commit:
 
-- A secret whose value can be located safely is replaced with a `[REDACTED:<detector>]` marker. The
+- A secret whose value can be located safely is replaced with a `[REDACTED:<detector>]` marker, and
+  so is every other part of its credential, such as the secret key that goes with an AWS key id. The
   block is re-chunked and its replacement chunks are re-embedded.
 - If a finding cannot be reconstructed safely—for example, an encoded value with no reliable byte
   match—the entire block is dropped instead of risking a partial redaction.
