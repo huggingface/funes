@@ -206,7 +206,7 @@ fn summary(dir: &Path, written: usize, skipped: &BTreeMap<atif::SkipReason, usiz
         let _ = write!(out, ", skipped {total_skipped} ({})", reasons.join(", "));
     }
     if orphan_results > 0 {
-        let _ = write!(out, ", {orphan_results} tool result(s) without a matching call");
+        let _ = write!(out, ", {orphan_results} tool result(s) left out");
     }
     out.push('\n');
     out
@@ -245,7 +245,7 @@ mod tests {
         assert_eq!(
             summary(dir, 3, &one, 1),
             format!(
-                "exported 3 session(s) to {}, skipped 2 (unsupported role), 1 tool result(s) without a matching call\n",
+                "exported 3 session(s) to {}, skipped 2 (unsupported role), 1 tool result(s) left out\n",
                 dir.display()
             )
         );
