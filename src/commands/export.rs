@@ -93,6 +93,7 @@ pub async fn run(dir: &Path, memory: Memory, filter: ExportFilter) -> Result<Str
 
     let mut written = 0usize;
     let mut skipped: BTreeMap<atif::SkipReason, usize> = BTreeMap::new();
+    let mut unpaired_results = 0usize;
     let mut orphan_results = 0usize;
 
     let ids: Vec<&str> = matched.iter().map(|s| s.session_id.as_str()).collect();
@@ -109,6 +110,7 @@ pub async fn run(dir: &Path, memory: Memory, filter: ExportFilter) -> Result<Str
             let source_ref = format!("{}:{session_id}", pool.source);
             match atif::build_trajectory(session_id, &harness, source_ref, &turns) {
                 atif::Outcome::Exported(trajectory) => {
+                    unpaired_results += trajectory.unpaired_results();
                     orphan_results += trajectory.extra.orphan_results;
                     let dest = dir.join(filename(session_id));
                     write_trajectory(dir, &dest, &trajectory)?;
@@ -121,7 +123,7 @@ pub async fn run(dir: &Path, memory: Memory, filter: ExportFilter) -> Result<Str
         }
     }
 
-    Ok(summary(dir, written, &skipped, orphan_results))
+    Ok(summary(dir, written, &skipped, unpaired_results, orphan_results))
 }
 
 fn write_trajectory(dir: &Path, dest: &Path, trajectory: &atif::Trajectory) -> Result<()> {
@@ -189,7 +191,13 @@ fn is_windows_device(stem: &str) -> bool {
     )
 }
 
-fn summary(dir: &Path, written: usize, skipped: &BTreeMap<atif::SkipReason, usize>, orphan_results: usize) -> String {
+fn summary(
+    dir: &Path,
+    written: usize,
+    skipped: &BTreeMap<atif::SkipReason, usize>,
+    unpaired_results: usize,
+    orphan_results: usize,
+) -> String {
     let mut out = format!("exported {written} session(s) to {}", dir.display());
     let total_skipped: usize = skipped.values().sum();
     if total_skipped > 0 {
@@ -204,6 +212,9 @@ fn summary(dir: &Path, written: usize, skipped: &BTreeMap<atif::SkipReason, usiz
             })
             .collect();
         let _ = write!(out, ", skipped {total_skipped} ({})", reasons.join(", "));
+    }
+    if unpaired_results > 0 {
+        let _ = write!(out, ", {unpaired_results} tool result(s) not paired with a call");
     }
     if orphan_results > 0 {
         let _ = write!(out, ", {orphan_results} tool result(s) left out");
@@ -234,25 +245,32 @@ mod tests {
     }
 
     #[test]
-    fn summary_lists_skips_and_orphan_results_only_when_present() {
+    fn summary_lists_skips_and_unpaired_and_orphan_results_only_when_present() {
         let dir = Path::new("out");
         assert_eq!(
-            summary(dir, 3, &BTreeMap::new(), 0),
+            summary(dir, 3, &BTreeMap::new(), 0, 0),
             format!("exported 3 session(s) to {}\n", dir.display())
         );
 
         let one = BTreeMap::from([(SkipReason::UnsupportedRole, 2)]);
         assert_eq!(
-            summary(dir, 3, &one, 1),
+            summary(dir, 3, &one, 5, 1),
             format!(
-                "exported 3 session(s) to {}, skipped 2 (unsupported role), 1 tool result(s) left out\n",
+                "exported 3 session(s) to {}, skipped 2 (unsupported role), 5 tool result(s) not paired with a call, 1 tool result(s) left out\n",
+                dir.display()
+            )
+        );
+        assert_eq!(
+            summary(dir, 3, &BTreeMap::new(), 0, 1),
+            format!(
+                "exported 3 session(s) to {}, 1 tool result(s) left out\n",
                 dir.display()
             )
         );
 
         let both = BTreeMap::from([(SkipReason::UnsupportedRole, 2), (SkipReason::NoSteps, 1)]);
         assert_eq!(
-            summary(dir, 0, &both, 0),
+            summary(dir, 0, &both, 0, 0),
             format!(
                 "exported 0 session(s) to {}, skipped 3 (2 unsupported role, 1 no steps)\n",
                 dir.display()

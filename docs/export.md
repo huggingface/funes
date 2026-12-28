@@ -36,8 +36,8 @@ session ids never write the same file.
 
 Sessions whose turns carry non-agent roles (such as an issue tracker's `member` or `contributor`) or
 leave zero ATIF steps are skipped. `export` prints a summary line counting sessions written,
-sessions skipped with their reason, and tool results left out. Run `funes export --help` for the
-full flag list.
+sessions skipped with their reason, tool results not paired with a call, and tool results left out.
+Run `funes export --help` for the full flag list.
 
 You can validate any exported file with Harbor's CLI validator:
 
