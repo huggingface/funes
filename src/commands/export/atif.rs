@@ -65,6 +65,18 @@ pub struct Trajectory {
     pub extra: TrajectoryExtra,
 }
 
+impl Trajectory {
+    /// How many of the tool results carry no `source_call_id`.
+    pub fn unpaired_results(&self) -> usize {
+        self.steps
+            .iter()
+            .filter_map(|step| step.observation.as_ref())
+            .flat_map(|observation| &observation.results)
+            .filter(|result| result.source_call_id.is_none())
+            .count()
+    }
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Agent {
     pub name: String,
@@ -582,6 +594,7 @@ mod tests {
                 (None, "out d")
             ]
         );
+        assert_eq!(traj.unpaired_results(), 3);
         assert_eq!(traj.extra.orphan_results, 0);
     }
 

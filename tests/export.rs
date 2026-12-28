@@ -141,7 +141,7 @@ async fn exports_golden_atif_and_applies_filters_and_encoding() {
         assert_eq!(exported_files(filter).await, [kept], "{flag}");
     }
 
-    // A tool result that carries no tool call id is written without a `source_call_id`.
+    // A tool result that carries no tool call id is written without a `source_call_id`, and counted.
     let no_ids_file = extra_dir.path().join("no-ids.funes.jsonl");
     let call = serde_json::json!({
         "format": 1,
@@ -178,7 +178,10 @@ async fn exports_golden_atif_and_applies_filters_and_encoding() {
     .unwrap();
     assert_eq!(
         report,
-        format!("exported 1 session(s) to {}\n", no_ids_out.path().display())
+        format!(
+            "exported 1 session(s) to {}, 1 tool result(s) not paired with a call\n",
+            no_ids_out.path().display()
+        )
     );
     let parsed: Value =
         serde_json::from_str(&std::fs::read_to_string(no_ids_out.path().join("no-ids.json")).unwrap()).unwrap();
