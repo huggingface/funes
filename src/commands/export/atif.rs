@@ -79,6 +79,7 @@ pub struct TrajectoryExtra {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub adapter: &'static str,
+    /// How many tool results the trajectory leaves out, because no agent step precedes them.
     pub orphan_results: usize,
 }
 
@@ -113,7 +114,10 @@ pub struct Observation {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct ObservationResult {
-    pub source_call_id: String,
+    /// The `tool_call_id` of the call this result answers. `None` when the result's `tool_use_id`
+    /// names no call of the session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_call_id: Option<String>,
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extra: Option<ResultExtra>,
@@ -188,9 +192,6 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
         .map(str::to_string);
 
     let mut steps: Vec<Step> = Vec::new();
-    // Open calls of the active `agent` step: `(step_idx, call_id, tool_name)`. Cleared whenever a
-    // new step starts so a missing result never shifts pairings in later steps.
-    let mut open_calls: Vec<(usize, String, Option<String>)> = Vec::new();
     // Whether the last step is an agent response that no input has followed yet. A harness may
     // write one response as several assistant turns (Claude writes each block as its own turn), and
     // they all belong to that step. A turn of another role or a tool result is input.
@@ -205,7 +206,6 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
             "assistant" => {
                 if turn.blocks.iter().any(|b| b.block_type != "tool_result") {
                     if !responding {
-                        open_calls.clear();
                         steps.push(Step {
                             step_id: steps.len() + 1,
                             timestamp: non_empty(&turn.ts),
@@ -233,7 +233,6 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
                                 let call_id = non_empty_opt(&block.tool_use_id)
                                     .map(str::to_string)
                                     .unwrap_or_else(|| format!("{}:{}", turn.turn_uuid, block.block_idx));
-                                open_calls.push((step_idx, call_id.clone(), block.tool_name.clone()));
                                 step.tool_calls.get_or_insert_with(Vec::new).push(ToolCall {
                                     tool_call_id: call_id,
                                     function_name: block.tool_name.clone().unwrap_or_default(),
@@ -246,14 +245,14 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
                 }
                 for block in turn.blocks.iter().filter(|b| b.block_type == "tool_result") {
                     responding = false;
-                    if !attach_result(&mut steps, &mut open_calls, block) {
+                    if !attach_result(&mut steps, block) {
                         orphan_results += 1;
                     }
                 }
             }
             "user" | "system" | "developer" => {
                 for block in turn.blocks.iter().filter(|b| b.block_type == "tool_result") {
-                    if !attach_result(&mut steps, &mut open_calls, block) {
+                    if !attach_result(&mut steps, block) {
                         orphan_results += 1;
                     }
                 }
@@ -264,7 +263,6 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
                     .map(|b| b.text.as_str())
                     .collect();
                 if !texts.is_empty() {
-                    open_calls.clear();
                     let step_id = steps.len() + 1;
                     let source = if turn.role == "user" { "user" } else { "system" };
                     steps.push(Step {
@@ -281,7 +279,7 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
             }
             "tool" => {
                 for block in &turn.blocks {
-                    if !attach_result(&mut steps, &mut open_calls, block) {
+                    if !attach_result(&mut steps, block) {
                         orphan_results += 1;
                     }
                 }
@@ -317,36 +315,33 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
     })
 }
 
-fn attach_result(steps: &mut [Step], open_calls: &mut Vec<(usize, String, Option<String>)>, block: &Block) -> bool {
+/// Add a tool result to the observation of the step that holds the call its `tool_use_id` names.
+/// A result that names no call of the session goes to the last agent step, without a
+/// `source_call_id`. Its position does not pair it with a call: a harness may return the results
+/// of a response in another order than the calls. Returns whether a step took the result, which
+/// none can when no agent step precedes it.
+fn attach_result(steps: &mut [Step], block: &Block) -> bool {
     let extra = (block.is_error == Some(true)).then_some(ResultExtra { is_error: true });
     if let Some(call_id) = non_empty_opt(&block.tool_use_id) {
-        let Some(step_idx) = steps.iter().rposition(|step| {
+        let named = steps.iter().rposition(|step| {
             step.tool_calls
                 .as_ref()
                 .is_some_and(|calls| calls.iter().any(|c| c.tool_call_id == call_id))
-        }) else {
-            return false;
-        };
-        if let Some(pos) = open_calls
-            .iter()
-            .position(|(idx, id, _)| *idx == step_idx && id == call_id)
-        {
-            open_calls.remove(pos);
+        });
+        if let Some(step_idx) = named {
+            push_observation(
+                &mut steps[step_idx],
+                Some(call_id.to_string()),
+                block.text.clone(),
+                extra,
+            );
+            return true;
         }
-        push_observation(&mut steps[step_idx], call_id.to_string(), block.text.clone(), extra);
-        return true;
     }
-
-    if open_calls.is_empty() {
+    let Some(step_idx) = steps.iter().rposition(|step| step.source == "agent") else {
         return false;
-    }
-    let pos = block
-        .tool_name
-        .as_deref()
-        .and_then(|name| open_calls.iter().position(|(_, _, n)| n.as_deref() == Some(name)))
-        .unwrap_or(0);
-    let (step_idx, call_id, _) = open_calls.remove(pos);
-    push_observation(&mut steps[step_idx], call_id, block.text.clone(), extra);
+    };
+    push_observation(&mut steps[step_idx], None, block.text.clone(), extra);
     true
 }
 
@@ -358,7 +353,7 @@ fn push_line(buf: &mut String, text: &str) {
     buf.push_str(text);
 }
 
-fn push_observation(step: &mut Step, source_call_id: String, content: String, extra: Option<ResultExtra>) {
+fn push_observation(step: &mut Step, source_call_id: Option<String>, content: String, extra: Option<ResultExtra>) {
     step.observation
         .get_or_insert_with(|| Observation { results: Vec::new() })
         .results
@@ -411,6 +406,24 @@ mod tests {
             cwd: None,
             blocks,
         }
+    }
+
+    /// The ids of a step's calls, in order.
+    fn call_ids(step: &Step) -> Vec<&str> {
+        step.tool_calls
+            .iter()
+            .flatten()
+            .map(|c| c.tool_call_id.as_str())
+            .collect()
+    }
+
+    /// A step's results in order, each with its `source_call_id`.
+    fn results(step: &Step) -> Vec<(Option<&str>, &str)> {
+        step.observation
+            .iter()
+            .flat_map(|o| &o.results)
+            .map(|r| (r.source_call_id.as_deref(), r.content.as_str()))
+            .collect()
     }
 
     #[test]
@@ -478,53 +491,137 @@ mod tests {
         );
         let obs = traj.steps[2].observation.as_ref().unwrap();
         assert_eq!(obs.results.len(), 2);
-        assert_eq!(obs.results[0].source_call_id, "c_bash");
+        assert_eq!(obs.results[0].source_call_id.as_deref(), Some("c_bash"));
         assert_eq!(obs.results[0].extra, Some(ResultExtra { is_error: true }));
-        assert_eq!(obs.results[1].source_call_id, "c_read");
+        assert_eq!(obs.results[1].source_call_id.as_deref(), Some("c_read"));
         assert_eq!(obs.results[1].extra, None);
     }
 
     #[test]
-    fn pairs_unkeyed_calls_in_order_without_leaking_across_turns() {
-        let mut c1 = block(0, "tool_use", r#"{"command":"ls"}"#);
-        c1.tool_name = Some("bash".into());
-        let mut c2 = block(2, "tool_use", r#"{"command":"pwd"}"#);
-        c2.tool_name = Some("bash".into());
-        let asst1 = turn(0, "assistant", vec![c1, c2]);
+    fn leaves_results_without_an_id_unpaired_under_their_step() {
+        // Two calls of one tool without ids, answered in the opposite order.
+        let mut ls = block(0, "tool_use", r#"{"command":"ls"}"#);
+        ls.tool_name = Some("bash".into());
+        let mut pwd = block(2, "tool_use", r#"{"command":"pwd"}"#);
+        pwd.tool_name = Some("bash".into());
+        let asst1 = turn(0, "assistant", vec![ls, pwd]);
+        let mut pwd_out = block(0, "tool_result", "/work");
+        pwd_out.tool_name = Some("bash".into());
+        let mut ls_out = block(0, "tool_result", "Cargo.toml");
+        ls_out.tool_name = Some("bash".into());
+        let (tool1, tool2) = (turn(1, "tool", vec![pwd_out]), turn(2, "tool", vec![ls_out]));
 
-        // Only one result arrives before the next turn (the second call was cancelled).
-        let mut r1 = block(0, "tool_result", "Cargo.toml");
-        r1.tool_name = Some("bash".into());
-        let tool1 = turn(1, "tool", vec![r1]);
+        let mut whoami = block(0, "tool_use", r#"{"command":"whoami"}"#);
+        whoami.tool_name = Some("bash".into());
+        let asst2 = turn(3, "assistant", vec![whoami]);
+        let mut whoami_out = block(0, "tool_result", "me");
+        whoami_out.tool_name = Some("bash".into());
+        let tool3 = turn(4, "tool", vec![whoami_out]);
 
-        let mut c3 = block(0, "tool_use", r#"{"command":"whoami"}"#);
-        c3.tool_name = Some("bash".into());
-        let asst2 = turn(2, "assistant", vec![c3]);
-
-        let mut r3 = block(0, "tool_result", "me");
-        r3.tool_name = Some("bash".into());
-        let tool2 = turn(3, "tool", vec![r3]);
-
-        let Outcome::Exported(traj) = build_trajectory("s2", "pi", "local:s2".into(), &[asst1, tool1, asst2, tool2])
+        let Outcome::Exported(traj) =
+            build_trajectory("s2", "pi", "local:s2".into(), &[asst1, tool1, tool2, asst2, tool3])
         else {
             panic!("expected exported trajectory");
         };
 
-        let step1_calls = traj.steps[0].tool_calls.as_ref().unwrap();
-        assert_eq!(step1_calls[0].tool_call_id, "t0:0");
-        assert_eq!(step1_calls[1].tool_call_id, "t0:2");
-        let step1_obs = traj.steps[0].observation.as_ref().unwrap();
-        assert_eq!(step1_obs.results.len(), 1);
-        assert_eq!(step1_obs.results[0].source_call_id, "t0:0");
-
-        // Turn 2's result pairs with turn 2's call, not turn 0's unanswered second call.
-        let step2_obs = traj.steps[1].observation.as_ref().unwrap();
-        assert_eq!(step2_obs.results[0].source_call_id, "t2:0");
-        assert_eq!(step2_obs.results[0].content, "me");
+        assert_eq!(call_ids(&traj.steps[0]), ["t0:0", "t0:2"]);
+        assert_eq!(results(&traj.steps[0]), [(None, "/work"), (None, "Cargo.toml")]);
+        assert_eq!(call_ids(&traj.steps[1]), ["t3:0"]);
+        assert_eq!(results(&traj.steps[1]), [(None, "me")]);
+        assert_eq!(
+            json!(traj.steps[1].observation),
+            json!({"results": [{"content": "me"}]})
+        );
+        assert_eq!(traj.extra.orphan_results, 0);
     }
 
     #[test]
-    fn merges_a_response_written_across_turns_and_pairs_its_unkeyed_calls() {
+    fn pairs_only_the_results_whose_id_names_a_call() {
+        // Three calls of one tool answered in reverse order. Only the last call and its result
+        // carry an id.
+        let mut calls: Vec<Block> = ["a", "b", "c"]
+            .iter()
+            .enumerate()
+            .map(|(i, cmd)| {
+                let mut call = block(i as i64, "tool_use", &format!(r#"{{"command":"{cmd}"}}"#));
+                call.tool_name = Some("bash".into());
+                call
+            })
+            .collect();
+        calls[2].tool_use_id = Some("c_c".into());
+        let asst = turn(0, "assistant", calls);
+        let mut out_c = block(0, "tool_result", "out c");
+        out_c.tool_use_id = Some("c_c".into());
+        let (out_b, out_a) = (block(0, "tool_result", "out b"), block(0, "tool_result", "out a"));
+        // No call of the session carries the id this result names.
+        let mut out_d = block(0, "tool_result", "out d");
+        out_d.tool_use_id = Some("c_d".into());
+
+        let Outcome::Exported(traj) = build_trajectory(
+            "s5",
+            "claude",
+            "local:s5".into(),
+            &[
+                asst,
+                turn(1, "tool", vec![out_c]),
+                turn(2, "tool", vec![out_b]),
+                turn(3, "tool", vec![out_a]),
+                turn(4, "tool", vec![out_d]),
+            ],
+        ) else {
+            panic!("expected exported trajectory");
+        };
+
+        assert_eq!(call_ids(&traj.steps[0]), ["t0:0", "t0:1", "c_c"]);
+        assert_eq!(
+            results(&traj.steps[0]),
+            [
+                (Some("c_c"), "out c"),
+                (None, "out b"),
+                (None, "out a"),
+                (None, "out d")
+            ]
+        );
+        assert_eq!(traj.extra.orphan_results, 0);
+    }
+
+    #[test]
+    fn keeps_an_unpaired_result_under_the_last_agent_step() {
+        let mut call = block(0, "tool_use", r#"{"command":"sleep 60"}"#);
+        call.tool_name = Some("bash".into());
+        let asst = turn(0, "assistant", vec![call]);
+        let usr = turn(1, "user", vec![block(0, "text", "next")]);
+        // The output comes back after the next user message.
+        let late = turn(2, "tool", vec![block(0, "tool_result", "done")]);
+
+        let Outcome::Exported(traj) = build_trajectory("s6", "claude", "local:s6".into(), &[asst, usr, late]) else {
+            panic!("expected exported trajectory");
+        };
+
+        assert_eq!(
+            traj.steps.iter().map(|s| s.source).collect::<Vec<_>>(),
+            ["agent", "user"]
+        );
+        assert_eq!(results(&traj.steps[0]), [(None, "done")]);
+        assert_eq!(traj.extra.orphan_results, 0);
+    }
+
+    #[test]
+    fn leaves_out_a_result_that_no_agent_step_precedes() {
+        let stray = turn(0, "tool", vec![block(0, "tool_result", "context")]);
+        let usr = turn(1, "user", vec![block(0, "text", "hello")]);
+        let asst = turn(2, "assistant", vec![block(0, "text", "hi")]);
+
+        let Outcome::Exported(traj) = build_trajectory("s7", "codex", "local:s7".into(), &[stray, usr, asst]) else {
+            panic!("expected exported trajectory");
+        };
+
+        assert!(traj.steps.iter().all(|s| s.observation.is_none()));
+        assert_eq!(traj.extra.orphan_results, 1);
+    }
+
+    #[test]
+    fn merges_a_response_written_across_turns() {
         // Claude's shape: one response written as a turn per block, its parallel calls without ids.
         let usr = turn(0, "user", vec![block(0, "text", "What is in the repo?")]);
         let think = turn(
@@ -564,29 +661,14 @@ mod tests {
             Some("List it, then read the README.")
         );
         assert_eq!(response.message, "Checking.");
-        let calls: Vec<&str> = response
-            .tool_calls
-            .as_ref()
-            .unwrap()
-            .iter()
-            .map(|c| c.tool_call_id.as_str())
-            .collect();
-        assert_eq!(calls, ["t3:0", "t4:0"]);
-        let results: Vec<(&str, &str)> = response
-            .observation
-            .as_ref()
-            .unwrap()
-            .results
-            .iter()
-            .map(|r| (r.source_call_id.as_str(), r.content.as_str()))
-            .collect();
-        assert_eq!(results, [("t3:0", "README.md"), ("t4:0", "# funes")]);
+        assert_eq!(call_ids(response), ["t3:0", "t4:0"]);
+        assert_eq!(results(response), [(None, "README.md"), (None, "# funes")]);
         assert_eq!(traj.steps[2].message, "A README.");
         assert_eq!(traj.extra.orphan_results, 0);
     }
 
     #[test]
-    fn parses_non_object_and_raw_arguments_and_counts_orphan_results() {
+    fn parses_non_object_and_raw_arguments() {
         let mut raw_call = block(0, "tool_use", "*** Begin Patch\n*** End Patch");
         raw_call.tool_name = Some("apply_patch".into());
         raw_call.tool_use_id = Some("c1".into());
@@ -595,15 +677,7 @@ mod tests {
         scalar_call.tool_use_id = Some("c2".into());
         let asst = turn(0, "assistant", vec![raw_call, scalar_call]);
 
-        let mut orphan_id = block(0, "tool_result", "missing");
-        orphan_id.tool_use_id = Some("c_missing".into());
-        let orphan_unkeyed = block(1, "tool_result", "also missing");
-        // Clear open_calls with a user step first so orphan_unkeyed has no open call to match.
-        let usr = turn(1, "user", vec![block(0, "text", "next")]);
-        let tool_orphan = turn(2, "tool", vec![orphan_id, orphan_unkeyed]);
-
-        let Outcome::Exported(traj) = build_trajectory("s3", "codex", "local:s3".into(), &[asst, usr, tool_orphan])
-        else {
+        let Outcome::Exported(traj) = build_trajectory("s3", "codex", "local:s3".into(), &[asst]) else {
             panic!("expected exported trajectory");
         };
 
@@ -613,7 +687,6 @@ mod tests {
             json!({"raw": "*** Begin Patch\n*** End Patch"})
         );
         assert_eq!(json!(calls[1].arguments), json!({"value": [1, 2]}));
-        assert_eq!(traj.extra.orphan_results, 2);
     }
 
     #[test]

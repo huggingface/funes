@@ -36,8 +36,8 @@ session ids never write the same file.
 
 Sessions whose turns carry non-agent roles (such as an issue tracker's `member` or `contributor`) or
 leave zero ATIF steps are skipped. `export` prints a summary line counting sessions written,
-sessions skipped with their reason, and tool results that had no matching call. Run
-`funes export --help` for the full flag list.
+sessions skipped with their reason, and tool results left out. Run `funes export --help` for the
+full flag list.
 
 You can validate any exported file with Harbor's CLI validator:
 
@@ -56,10 +56,14 @@ An exported file is rebuilt from what the memory stores, not from the agent's ra
   from a pushed memory. Blocks that `funes scrub` dropped are absent from a scrubbed one.
 - **Excluded thinking:** `reasoning_content` is absent when the memory was indexed with
   `--no-thinking`.
+- **Tool results without a call:** a tool result names its call by the tool call id both carry.
+  `export` never pairs a result with a call by position. A result that carries no id, or whose call
+  the memory does not hold, is written in the observation of the last agent step before it, without
+  a `source_call_id`. A result that no agent step precedes is left out.
 - **Turns indexed before these columns existed:** older rows lack `cwd`, `model_name`, `is_error`,
-  and real tool call ids (their tool results pair with calls in order within the step, under
-  synthetic ids). Re-indexing into the same memory skips chunks it already holds, so older sessions
-  gain these fields only in a memory rebuilt from the agents' original session logs.
+  and tool call ids (their calls get synthetic ids, and their tool results are not paired with a
+  call). Re-indexing into the same memory skips chunks it already holds, so older sessions gain
+  these fields only in a memory rebuilt from the agents' original session logs.
 - **Fields funes never stored:** token counts (`metrics`, `final_metrics`), tool JSON schemas
   (`tool_definitions`), and the harness version (`agent.version` is `"unknown"`).
 

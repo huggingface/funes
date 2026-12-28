@@ -1,6 +1,6 @@
 //! Exporting indexed sessions as ATIF v1.7 trajectories: byte-for-byte golden check, long split
-//! block reassembly, percent-encoded session filenames, filter flags, and skipped non-agent roles.
-//! Own test binary because it sets `$FUNES_HOME`.
+//! block reassembly, percent-encoded session filenames, filter flags, skipped non-agent roles, and
+//! a tool result that carries no tool call id. Own test binary because it sets `$FUNES_HOME`.
 
 mod support;
 
@@ -140,6 +140,53 @@ async fn exports_golden_atif_and_applies_filters_and_encoding() {
     ] {
         assert_eq!(exported_files(filter).await, [kept], "{flag}");
     }
+
+    // A tool result that carries no tool call id is written without a `source_call_id`.
+    let no_ids_file = extra_dir.path().join("no-ids.funes.jsonl");
+    let call = serde_json::json!({
+        "format": 1,
+        "session_id": "no-ids",
+        "turn_uuid": "k1",
+        "seq": 0,
+        "ts": "2026-12-20T09:00:00Z",
+        "role": "assistant",
+        "harness": "agy",
+        "blocks": [{"block_type": "tool_use", "text": "{\"command\":\"ls\"}", "tool_name": "bash"}]
+    });
+    let output = serde_json::json!({
+        "format": 1,
+        "session_id": "no-ids",
+        "turn_uuid": "k2",
+        "seq": 1,
+        "ts": "2026-12-20T09:00:01Z",
+        "role": "tool",
+        "harness": "agy",
+        "blocks": [{"block_type": "tool_result", "text": "Cargo.toml", "tool_name": "bash"}]
+    });
+    std::fs::write(&no_ids_file, format!("{call}\n{output}\n")).unwrap();
+    index::run_index(&no_ids_file, false, None).await.unwrap();
+    let no_ids_out = tempfile::tempdir().unwrap();
+    let report = export::run(
+        no_ids_out.path(),
+        Memory::local(),
+        ExportFilter {
+            sessions: vec!["no-ids".into()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        report,
+        format!("exported 1 session(s) to {}\n", no_ids_out.path().display())
+    );
+    let parsed: Value =
+        serde_json::from_str(&std::fs::read_to_string(no_ids_out.path().join("no-ids.json")).unwrap()).unwrap();
+    assert_eq!(parsed["steps"][0]["tool_calls"][0]["tool_call_id"], "k1:0");
+    assert_eq!(
+        parsed["steps"][0]["observation"]["results"],
+        serde_json::json!([{"content": "Cargo.toml"}])
+    );
 
     // Naming an unknown session fails before writing anything.
     let bad_out = tempfile::tempdir().unwrap();
