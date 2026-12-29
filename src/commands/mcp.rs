@@ -374,9 +374,11 @@ impl ServerHandler for Funes {
         server_info.name = "funes".to_string();
         server_info.version = env!("CARGO_PKG_VERSION").to_string();
         let mut instructions = "Memory of the user's past AI coding sessions, indexed as they work and read-only: \
-                                nothing to save. Consult it when earlier work matters. \
-                                Before each action you take for the first time in this session, recall the \
-                                user's guidelines for it."
+                                nothing to save. Consult it only when the answer may already have been settled in a \
+                                past session — the user refers to earlier work, or asks what was decided, tried, or \
+                                measured — and the current files and context do not already answer it. Do not recall \
+                                for fresh, local, or documentation questions, and do not recall before each first \
+                                action; once per distinct question is enough."
             .to_string();
         if let Some(note) = agents::stale_install_notice() {
             instructions.push_str("\n\n");
