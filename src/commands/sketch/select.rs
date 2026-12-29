@@ -2,8 +2,7 @@
 //! the vectors already stored, always keeping the opening ask and the last word of the range.
 
 use super::{Diagnostics, Evidence, RawRow, SessionSketch, SKETCH_SCHEMA_VERSION};
-use crate::chunk::OVERLAP;
-use crate::traces;
+use crate::{chunk, traces};
 use anyhow::{bail, Result};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
@@ -252,12 +251,10 @@ fn reconstruct_units(rows: &[RawRow]) -> Result<Vec<Unit>> {
         let mut aggregate = dim.map(|d| vec![0.0f32; d]);
         let mut total_weight = 0.0f32;
         for piece in &pieces {
-            let overlap = if text.is_empty() {
-                0
-            } else {
-                overlap_len(&text, &piece.text)
-            };
-            let weight = piece.text.chars().count().saturating_sub(overlap).max(1) as f32;
+            // The seam was weighed with the piece before, so a piece weighs only the chars it adds.
+            let start = text.len();
+            chunk::stitch(&mut text, &piece.text);
+            let weight = text[start..].chars().count().max(1) as f32;
             if let (Some(sum), Some(vector)) = (&mut aggregate, &piece.vector) {
                 if sum.len() != vector.len() {
                     bail!("inconsistent vector dimensions inside block {}", head.id);
@@ -267,11 +264,6 @@ fn reconstruct_units(rows: &[RawRow]) -> Result<Vec<Unit>> {
                 }
                 total_weight += weight;
             }
-            text = if text.is_empty() {
-                piece.text.clone()
-            } else {
-                stitch(&text, &piece.text)
-            };
         }
         let vector = aggregate.and_then(|mut vector| {
             if total_weight > 0.0 {
@@ -336,22 +328,6 @@ fn is_harness_noise(text: &str) -> bool {
         text.trim(),
         "[Request interrupted by user]" | "[Request interrupted by user for tool use]"
     )
-}
-
-fn overlap_len(left: &str, right: &str) -> usize {
-    let left: Vec<char> = left.chars().collect();
-    let right: Vec<char> = right.chars().collect();
-    let max = left.len().min(right.len()).min(OVERLAP);
-    (1..=max)
-        .rev()
-        .find(|&n| left[left.len() - n..] == right[..n])
-        .unwrap_or(0)
-}
-
-fn stitch(left: &str, right: &str) -> String {
-    let overlap = overlap_len(left, right);
-    let suffix: String = right.chars().skip(overlap).collect();
-    format!("{left}{suffix}")
 }
 
 fn normalize(mut vector: Vec<f32>) -> Option<Vec<f32>> {
@@ -970,13 +946,6 @@ mod tests {
             quality: 1.0,
             mass: 1.0,
         }
-    }
-
-    #[test]
-    fn overlap_is_reassembled_once() {
-        assert_eq!(overlap_len("abcdef", "defghi"), 3);
-        assert_eq!(stitch("abcdef", "defghi"), "abcdefghi");
-        assert_eq!(stitch("abc", "xyz"), "abcxyz");
     }
 
     #[test]

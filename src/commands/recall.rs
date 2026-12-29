@@ -854,8 +854,7 @@ async fn attach_exchange(ds: &Dataset, hits: &mut [&mut Hit], taken: &mut HashSe
             for ((bi, _), id, piece) in splits {
                 match blocks.last_mut() {
                     Some((last, n, _, text)) if *last == bi => {
-                        let joined = chunk::stitch(text, &piece);
-                        *text = joined;
+                        chunk::stitch(text, &piece);
                         *n += 1;
                     }
                     _ => blocks.push((bi, 1, id, piece)),
@@ -1472,7 +1471,7 @@ async fn reassembled_blocks(ds: &Dataset, session_id: &str, from: Option<i64>, t
             let mut pieces = splits.into_iter().map(|(_, t)| t);
             block.text = pieces.next().unwrap_or_default();
             for piece in pieces {
-                block.text = chunk::stitch(&block.text, &piece);
+                chunk::stitch(&mut block.text, &piece);
             }
             block
         })
@@ -1596,7 +1595,7 @@ fn turns_from_rows<'a>(rows: impl Iterator<Item = &'a TurnRow>) -> Vec<Turn> {
                 cur_bi = Some(bi);
                 cur = piece.clone();
             } else {
-                cur = chunk::stitch(&cur, piece);
+                chunk::stitch(&mut cur, piece);
             }
         }
         if !cur.is_empty() {
