@@ -206,19 +206,18 @@ fn cid(session_id: &str, turn_uuid: &str, block_idx: i64, split_idx: i64) -> Str
     hex::encode(h.finalize())[..16].to_string()
 }
 
-/// Join two consecutive splits of one block, dropping the shared [`OVERLAP`] region once. The
-/// inverse of the overlap [`split`] introduces; the seam never exceeds `OVERLAP`, so a longer
-/// spurious match in periodic text can't swallow real content.
-pub(crate) fn stitch(a: &str, b: &str) -> String {
-    let ac: Vec<char> = a.chars().collect();
-    let bc: Vec<char> = b.chars().collect();
-    let max_k = ac.len().min(bc.len()).min(OVERLAP);
-    for k in (1..=max_k).rev() {
-        if ac[ac.len() - k..] == bc[..k] {
-            return ac.iter().chain(bc[k..].iter()).collect();
-        }
-    }
-    format!("{a}{b}")
+/// Append `next`, the split after `text` in its block, to `text`, dropping the [`OVERLAP`] region
+/// the two share. The inverse of the overlap [`split`] introduces. The seam never exceeds
+/// `OVERLAP`, so a longer spurious match in periodic text can't swallow real content. Only the end
+/// of `text` is read, so stitching a block of tens of thousands of splits stays linear.
+pub(crate) fn stitch(text: &mut String, next: &str) {
+    let tail = text.char_indices().rev().nth(OVERLAP - 1).map_or(0, |(i, _)| i);
+    let seam = text[tail..]
+        .char_indices()
+        .map(|(i, _)| tail + i)
+        .find(|&i| next.starts_with(&text[i..]))
+        .map_or(0, |i| text.len() - i);
+    text.push_str(&next[seam..]);
 }
 
 /// Group `chunks` into their blocks, keyed by (session, seq, turn, block_idx). Returns, in first-seen
@@ -250,11 +249,11 @@ fn group_blocks(chunks: &[Chunk]) -> Vec<Vec<usize>> {
 /// overlap [`split`] added. The inverse of `split`: a secret that `split` cut across two chunks is
 /// whole again here, so a scanner sees it. `pieces` must be one block's splits, ordered.
 fn reconstruct(pieces: &[&str]) -> String {
-    let mut iter = pieces.iter();
-    match iter.next() {
-        None => String::new(),
-        Some(first) => iter.fold(first.to_string(), |acc, p| stitch(&acc, p)),
+    let mut text = String::new();
+    for p in pieces {
+        stitch(&mut text, p);
     }
+    text
 }
 
 /// Group `chunks` into blocks and reconstruct each block's contiguous text in one step — the single
@@ -484,12 +483,18 @@ mod tests {
         assert_eq!(ids, ["088ee3e13e4321bc", "4bbd19dac6de8612"]);
     }
 
+    fn stitched(text: &str, next: &str) -> String {
+        let mut text = text.to_string();
+        stitch(&mut text, next);
+        text
+    }
+
     #[test]
     fn stitch_drops_overlap_once() {
         let overlap = "the quick brown fox jumps";
         let a = format!("HEAD {overlap}");
         let b = format!("{overlap} TAIL");
-        assert_eq!(stitch(&a, &b), "HEAD the quick brown fox jumps TAIL");
+        assert_eq!(stitched(&a, &b), "HEAD the quick brown fox jumps TAIL");
     }
 
     #[test]
@@ -499,12 +504,12 @@ mod tests {
         let unit = "abcabcabc ";
         let a = unit.repeat(60);
         let b = unit.repeat(60);
-        assert_eq!(stitch(&a, &b), format!("{a}{}", &b[OVERLAP..]));
+        assert_eq!(stitched(&a, &b), format!("{a}{}", &b[OVERLAP..]));
     }
 
     #[test]
     fn stitch_no_overlap_concatenates() {
-        assert_eq!(stitch("alpha", "beta"), "alphabeta");
+        assert_eq!(stitched("alpha", "beta"), "alphabeta");
     }
 
     #[test]
@@ -512,6 +517,16 @@ mod tests {
         // A long block that splits into several overlapping pieces must reassemble to the original
         // (trimmed) text — so a scanner sees a secret split() had cut across chunk boundaries.
         let text: String = (0..600).map(|i| format!("word{i} ")).collect();
+        let pieces = split(&text);
+        assert!(pieces.len() > 1, "precondition: text must split");
+        let refs: Vec<&str> = pieces.iter().map(String::as_str).collect();
+        assert_eq!(reconstruct(&refs), text.trim());
+    }
+
+    #[test]
+    fn reconstruct_inverts_split_of_multibyte_text() {
+        // The seam is OVERLAP chars, which is more bytes than that when the text is not ASCII.
+        let text: String = (0..600).map(|i| format!("mot{i}·漢字 ")).collect();
         let pieces = split(&text);
         assert!(pieces.len() > 1, "precondition: text must split");
         let refs: Vec<&str> = pieces.iter().map(String::as_str).collect();
