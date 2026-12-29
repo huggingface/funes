@@ -36,8 +36,8 @@ session ids never write the same file.
 
 Sessions whose turns carry non-agent roles (such as an issue tracker's `member` or `contributor`) or
 leave zero ATIF steps are skipped. `export` prints a summary line counting sessions written,
-sessions skipped with their reason, tool results not paired with a call, and tool results left out.
-Run `funes export --help` for the full flag list.
+sessions skipped with their reason, and tool results not paired with a call. Run
+`funes export --help` for the full flag list.
 
 You can validate any exported file with Harbor's CLI validator:
 
@@ -58,8 +58,9 @@ An exported file is rebuilt from what the memory stores, not from the agent's ra
   `--no-thinking`.
 - **Tool results without a call:** a tool result names its call by the tool call id both carry.
   `export` never pairs a result with a call by position. A result that carries no id, or whose call
-  the memory does not hold, is written in the observation of the last agent step before it, without
-  a `source_call_id`. A result that no agent step precedes is left out.
+  the memory does not hold, is written without a `source_call_id`. It goes in the observation of
+  the agent step when it directly follows one, and in a `system` step of its own (with an empty
+  message) otherwise.
 - **Turns indexed before these columns existed:** older rows lack `cwd`, `model_name`, `is_error`,
   and tool call ids (their calls get synthetic ids, and their tool results are not paired with a
   call). Re-indexing into the same memory skips chunks it already holds, so older sessions gain

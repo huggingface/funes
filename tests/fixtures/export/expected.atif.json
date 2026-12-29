@@ -101,7 +101,6 @@
   "extra": {
     "source_ref": "local:calc-fix",
     "cwd": "/app",
-    "adapter": "funes",
-    "orphan_results": 0
+    "adapter": "funes"
   }
 }
