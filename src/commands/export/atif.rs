@@ -36,7 +36,7 @@ pub struct Turn {
 pub enum SkipReason {
     /// A turn carries a non-agent role (such as an issue tracker's `member` or `contributor`).
     UnsupportedRole,
-    /// Only tool results survived, leaving zero ATIF steps (`steps` requires at least one).
+    /// No turn gives an ATIF step (`steps` requires at least one).
     NoSteps,
 }
 
@@ -91,8 +91,6 @@ pub struct TrajectoryExtra {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub adapter: &'static str,
-    /// How many tool results the trajectory leaves out, because no agent step precedes them.
-    pub orphan_results: usize,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -208,7 +206,6 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
     // write one response as several assistant turns (Claude writes each block as its own turn), and
     // they all belong to that step. A turn of another role or a tool result is input.
     let mut responding = false;
-    let mut orphan_results = 0usize;
 
     for turn in ordered {
         if turn.role != "assistant" {
@@ -257,16 +254,12 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
                 }
                 for block in turn.blocks.iter().filter(|b| b.block_type == "tool_result") {
                     responding = false;
-                    if !attach_result(&mut steps, block) {
-                        orphan_results += 1;
-                    }
+                    attach_result(&mut steps, turn, block);
                 }
             }
             "user" | "system" | "developer" => {
                 for block in turn.blocks.iter().filter(|b| b.block_type == "tool_result") {
-                    if !attach_result(&mut steps, block) {
-                        orphan_results += 1;
-                    }
+                    attach_result(&mut steps, turn, block);
                 }
                 let texts: Vec<&str> = turn
                     .blocks
@@ -291,9 +284,7 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
             }
             "tool" => {
                 for block in &turn.blocks {
-                    if !attach_result(&mut steps, block) {
-                        orphan_results += 1;
-                    }
+                    attach_result(&mut steps, turn, block);
                 }
             }
             _ => unreachable!("checked above"),
@@ -322,17 +313,16 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
             source_ref,
             cwd,
             adapter: "funes",
-            orphan_results,
         },
     })
 }
 
-/// Add a tool result to the observation of the step that holds the call its `tool_use_id` names.
-/// A result that names no call of the session goes to the last agent step, without a
-/// `source_call_id`. Its position does not pair it with a call: a harness may return the results
-/// of a response in another order than the calls. Returns whether a step took the result, which
-/// none can when no agent step precedes it.
-fn attach_result(steps: &mut [Step], block: &Block) -> bool {
+/// Add a tool result of `turn` to the observation of the step that holds the call its
+/// `tool_use_id` names. A result that names no call of the session keeps its place, without a
+/// `source_call_id`: the last step takes it when that is an agent step, and a `system` step of its
+/// own otherwise. Its place does not pair it with a call: a harness may return the results of a
+/// response in another order than the calls.
+fn attach_result(steps: &mut Vec<Step>, turn: &Turn, block: &Block) {
     let extra = (block.is_error == Some(true)).then_some(ResultExtra { is_error: true });
     if let Some(call_id) = non_empty_opt(&block.tool_use_id) {
         let named = steps.iter().rposition(|step| {
@@ -347,14 +337,23 @@ fn attach_result(steps: &mut [Step], block: &Block) -> bool {
                 block.text.clone(),
                 extra,
             );
-            return true;
+            return;
         }
     }
-    let Some(step_idx) = steps.iter().rposition(|step| step.source == "agent") else {
-        return false;
-    };
+    if steps.last().is_none_or(|step| step.source != "agent") {
+        steps.push(Step {
+            step_id: steps.len() + 1,
+            timestamp: non_empty(&turn.ts),
+            source: "system",
+            model_name: None,
+            message: String::new(),
+            reasoning_content: None,
+            tool_calls: None,
+            observation: None,
+        });
+    }
+    let step_idx = steps.len() - 1;
     push_observation(&mut steps[step_idx], None, block.text.clone(), extra);
-    true
 }
 
 /// Append `text` to `buf`, on a new line when `buf` already holds text.
@@ -491,7 +490,6 @@ mod tests {
         assert_eq!(traj.agent.version, "unknown");
         assert_eq!(traj.agent.model_name.as_deref(), Some("model-v2"));
         assert_eq!(traj.extra.cwd.as_deref(), Some("/work/app"));
-        assert_eq!(traj.extra.orphan_results, 0);
         assert_eq!(
             traj.steps.iter().map(|s| (s.step_id, s.source)).collect::<Vec<_>>(),
             vec![(1, "system"), (2, "user"), (3, "agent"), (4, "user"), (5, "agent")]
@@ -544,7 +542,6 @@ mod tests {
             json!(traj.steps[1].observation),
             json!({"results": [{"content": "me"}]})
         );
-        assert_eq!(traj.extra.orphan_results, 0);
     }
 
     #[test]
@@ -595,32 +592,47 @@ mod tests {
             ]
         );
         assert_eq!(traj.unpaired_results(), 3);
-        assert_eq!(traj.extra.orphan_results, 0);
     }
 
     #[test]
-    fn keeps_an_unpaired_result_under_the_last_agent_step() {
+    fn writes_an_unpaired_result_that_follows_an_input_step_in_a_step_of_its_own() {
         let mut call = block(0, "tool_use", r#"{"command":"sleep 60"}"#);
         call.tool_name = Some("bash".into());
         let asst = turn(0, "assistant", vec![call]);
         let usr = turn(1, "user", vec![block(0, "text", "next")]);
-        // The output comes back after the next user message.
+        // Two outputs come back after the next user message. No call of the session carries the id
+        // the second one names.
         let late = turn(2, "tool", vec![block(0, "tool_result", "done")]);
+        let mut out_gone = block(0, "tool_result", "deployed");
+        out_gone.tool_use_id = Some("c_gone".into());
+        let later = turn(3, "tool", vec![out_gone]);
 
-        let Outcome::Exported(traj) = build_trajectory("s6", "claude", "local:s6".into(), &[asst, usr, late]) else {
+        let Outcome::Exported(traj) = build_trajectory("s6", "claude", "local:s6".into(), &[asst, usr, late, later])
+        else {
             panic!("expected exported trajectory");
         };
 
         assert_eq!(
             traj.steps.iter().map(|s| s.source).collect::<Vec<_>>(),
-            ["agent", "user"]
+            ["agent", "user", "system", "system"]
         );
-        assert_eq!(results(&traj.steps[0]), [(None, "done")]);
-        assert_eq!(traj.extra.orphan_results, 0);
+        assert!(traj.steps[0].observation.is_none());
+        assert_eq!(
+            json!(traj.steps[2]),
+            json!({
+                "step_id": 3,
+                "timestamp": "2026-12-08T08:00:02Z",
+                "source": "system",
+                "message": "",
+                "observation": {"results": [{"content": "done"}]}
+            })
+        );
+        assert_eq!(results(&traj.steps[3]), [(None, "deployed")]);
+        assert_eq!(traj.unpaired_results(), 2);
     }
 
     #[test]
-    fn leaves_out_a_result_that_no_agent_step_precedes() {
+    fn writes_a_result_that_no_step_precedes_in_a_step_of_its_own() {
         let stray = turn(0, "tool", vec![block(0, "tool_result", "context")]);
         let usr = turn(1, "user", vec![block(0, "text", "hello")]);
         let asst = turn(2, "assistant", vec![block(0, "text", "hi")]);
@@ -629,8 +641,12 @@ mod tests {
             panic!("expected exported trajectory");
         };
 
-        assert!(traj.steps.iter().all(|s| s.observation.is_none()));
-        assert_eq!(traj.extra.orphan_results, 1);
+        assert_eq!(
+            traj.steps.iter().map(|s| s.source).collect::<Vec<_>>(),
+            ["system", "user", "agent"]
+        );
+        assert_eq!(results(&traj.steps[0]), [(None, "context")]);
+        assert_eq!(traj.unpaired_results(), 1);
     }
 
     #[test]
@@ -677,7 +693,6 @@ mod tests {
         assert_eq!(call_ids(response), ["t3:0", "t4:0"]);
         assert_eq!(results(response), [(None, "README.md"), (None, "# funes")]);
         assert_eq!(traj.steps[2].message, "A README.");
-        assert_eq!(traj.extra.orphan_results, 0);
     }
 
     #[test]
@@ -710,9 +725,9 @@ mod tests {
             Outcome::Skipped(SkipReason::UnsupportedRole)
         );
 
-        let only_result = turn(0, "tool", vec![block(0, "tool_result", "orphan")]);
+        let blank = turn(0, "user", vec![block(0, "text", "")]);
         assert_eq!(
-            build_trajectory("empty", "pi", "local:empty".into(), &[only_result]),
+            build_trajectory("empty", "pi", "local:empty".into(), &[blank]),
             Outcome::Skipped(SkipReason::NoSteps)
         );
     }
