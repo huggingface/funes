@@ -56,11 +56,7 @@ An exported file is rebuilt from what the memory stores, not from the agent's ra
   from a pushed memory. Blocks that `funes scrub` dropped are absent from a scrubbed one.
 - **Excluded thinking:** `reasoning_content` is absent when the memory was indexed with
   `--no-thinking`.
-- **Tool results without a call:** a tool result names its call by the tool call id both carry.
-  `export` never pairs a result with a call by position. A result that carries no id, or whose call
-  the memory does not hold, is written without a `source_call_id`. It goes in the observation of
-  the agent step when it directly follows one, and in a `system` step of its own (with an empty
-  message) otherwise.
+- **Tool results without a call:** a tool result names its call by the tool call id both carry. A result that carries no id, or whose call the memory does not hold, is written without a `source_call_id`. It goes in the observation of the agent step when it directly follows one, and in a `system` step of its own (with an empty message) otherwise.
 - **Turns indexed before these columns existed:** older rows lack `cwd`, `model_name`, `is_error`,
   and tool call ids (their calls get synthetic ids, and their tool results are not paired with a
   call). Re-indexing into the same memory skips chunks it already holds, so older sessions gain

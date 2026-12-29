@@ -124,8 +124,6 @@ pub struct Observation {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct ObservationResult {
-    /// The `tool_call_id` of the call this result answers. `None` when the result's `tool_use_id`
-    /// names no call of the session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_call_id: Option<String>,
     pub content: String,
@@ -317,11 +315,6 @@ pub fn build_trajectory(session_id: &str, harness: &str, source_ref: String, tur
     })
 }
 
-/// Add a tool result of `turn` to the observation of the step that holds the call its
-/// `tool_use_id` names. A result that names no call of the session keeps its place, without a
-/// `source_call_id`: the last step takes it when that is an agent step, and a `system` step of its
-/// own otherwise. Its place does not pair it with a call: a harness may return the results of a
-/// response in another order than the calls.
 fn attach_result(steps: &mut Vec<Step>, turn: &Turn, block: &Block) {
     let extra = (block.is_error == Some(true)).then_some(ResultExtra { is_error: true });
     if let Some(call_id) = non_empty_opt(&block.tool_use_id) {
