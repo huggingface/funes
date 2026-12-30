@@ -211,12 +211,13 @@ fn cid(session_id: &str, turn_uuid: &str, block_idx: i64, split_idx: i64) -> Str
 /// `OVERLAP`, so a longer spurious match in periodic text can't swallow real content. Only the end
 /// of `text` is read, so stitching a block of tens of thousands of splits stays linear.
 pub(crate) fn stitch(text: &mut String, next: &str) {
-    let tail = text.char_indices().rev().nth(OVERLAP - 1).map_or(0, |(i, _)| i);
-    let seam = text[tail..]
+    let start = text.char_indices().rev().nth(OVERLAP - 1).map_or(0, |(i, _)| i);
+    let tail = &text[start..];
+    let seam = tail
         .char_indices()
-        .map(|(i, _)| tail + i)
-        .find(|&i| next.starts_with(&text[i..]))
-        .map_or(0, |i| text.len() - i);
+        .map(|(i, _)| &tail[i..])
+        .find(|suffix| next.starts_with(suffix))
+        .map_or(0, str::len);
     text.push_str(&next[seam..]);
 }
 
