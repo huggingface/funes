@@ -215,12 +215,13 @@ pub(crate) fn parse_repo(s: &str) -> Result<&str> {
     }
 }
 
-/// `block_type = '…' AND role = '…' AND harness IN ('…') AND <repo is one of the row's> AND
-/// ts >= '…'` over the block type and whichever other filters are set.
+/// `block_type = '…' AND role = '…' AND harness IN ('…') AND model = '…' AND <repo is one of the
+/// row's> AND ts >= '…'` over the block type and whichever other filters are set.
 fn build_where(
     block_type: &str,
     role: Option<&str>,
     harness: &[String],
+    model: Option<&str>,
     repo: Option<&str>,
     days: &DayRange,
 ) -> Result<String> {
@@ -232,6 +233,9 @@ fn build_where(
         [] => {}
         [h] => clauses.push(dataset::eq("harness", h)),
         many => clauses.push(dataset::in_list("harness", many.iter().map(String::as_str))),
+    }
+    if let Some(m) = model {
+        clauses.push(dataset::eq("model", m));
     }
     // A row's `repo` names every remote of its checkout, so a fork's turns match its upstream too.
     // A checkout that did not resolve stored no repo, so its turns match none.
@@ -439,6 +443,8 @@ pub struct RecallFilter {
     pub role: Option<String>,
     /// Keep turns of this harness, as the turns carry it (`claude` also names `claude_code`).
     pub harness: Option<String>,
+    /// Keep turns this model wrote, by its exact id as the turns carry it.
+    pub model: Option<String>,
     /// Keep turns whose stored repo names this `owner/name`.
     pub repo: Option<String>,
     /// Keep turns on or after this `YYYY-MM-DD`.
@@ -502,6 +508,9 @@ impl Search {
         if filter.harness.is_some() {
             migrated.push("harness");
         }
+        if filter.model.is_some() {
+            migrated.push("model");
+        }
         if filter.repo.is_some() {
             migrated.push("repo");
         }
@@ -516,6 +525,7 @@ impl Search {
                     bt,
                     filter.role.as_deref(),
                     &harness,
+                    filter.model.as_deref(),
                     filter.repo.as_deref(),
                     &filter.days(),
                 )
@@ -2301,7 +2311,7 @@ mod tests {
     fn build_where_combines_set_filters() {
         let one = |h: &str| vec![h.to_string()];
         let any = DayRange::default();
-        let w = |bt: &str, r: Option<&str>, h: &[String], d: &DayRange| build_where(bt, r, h, None, d).unwrap();
+        let w = |bt: &str, r: Option<&str>, h: &[String], d: &DayRange| build_where(bt, r, h, None, None, d).unwrap();
         assert_eq!(w("text", None, &[], &any), "block_type = 'text'");
         assert_eq!(
             w("text", Some("user"), &[], &any),
@@ -2323,6 +2333,10 @@ mod tests {
             w("text", None, &harness_spellings("claude".into()), &any),
             "block_type = 'text' AND harness IN ('claude_code', 'claude')"
         );
+        assert_eq!(
+            build_where("text", None, &one("pi"), Some("Qwen/Qwen3.8-27B"), None, &any).unwrap(),
+            "block_type = 'text' AND harness = 'pi' AND model = 'Qwen/Qwen3.8-27B'"
+        );
         // A day range is inclusive: the upper clause is the day after `until`, exclusive.
         let week = DayRange {
             since: Some("2026-09-14"),
@@ -2342,7 +2356,7 @@ mod tests {
         );
         // A repo is one word of the space-joined column.
         assert_eq!(
-            build_where("text", None, &[], Some("acme/widget"), &week).unwrap(),
+            build_where("text", None, &[], None, Some("acme/widget"), &week).unwrap(),
             "block_type = 'text' AND concat(' ', repo, ' ') LIKE '% acme/widget %' AND ts >= '2026-09-14' AND ts < '2026-09-21'"
         );
         // values are escaped against filter-string injection; a bound that is not a date is refused.
@@ -2355,13 +2369,18 @@ mod tests {
             "block_type = 'text' AND role = 'a''b'"
         );
         assert_eq!(
-            build_where("text", None, &[], Some("o'k/a_b%c\\d"), &any).unwrap(),
+            build_where("text", None, &[], Some("a'b"), None, &any).unwrap(),
+            "block_type = 'text' AND model = 'a''b'"
+        );
+        assert_eq!(
+            build_where("text", None, &[], None, Some("o'k/a_b%c\\d"), &any).unwrap(),
             "block_type = 'text' AND concat(' ', repo, ' ') LIKE '% o''k/a\\_b\\%c\\\\d %'"
         );
         let err = build_where(
             "text",
             None,
             &[],
+            None,
             None,
             &DayRange {
                 since: Some("x'y"),
@@ -2375,7 +2394,7 @@ mod tests {
             since: Some("2026-9-14"),
             until: None,
         };
-        assert!(build_where("text", None, &[], None, &unpadded).is_err());
+        assert!(build_where("text", None, &[], None, None, &unpadded).is_err());
         assert!(unpadded.check().is_err());
         // And a repo that is not one `owner/name`, which no row's identities could hold.
         for repo in [
@@ -2386,7 +2405,7 @@ mod tests {
             "github.com/acme/widget",
             "acme/widget upstream/widget",
         ] {
-            let err = build_where("text", None, &[], Some(repo), &any).unwrap_err();
+            let err = build_where("text", None, &[], None, Some(repo), &any).unwrap_err();
             assert!(err.to_string().contains("expected owner/name"), "{repo:?}: {err}");
         }
     }
@@ -2410,6 +2429,47 @@ mod tests {
         ds
     }
 
+    /// The sessions the vector search and the text search each find among the rows `filter` keeps.
+    async fn sessions_found(ds: &Dataset, filter: &str) -> [(&'static str, Vec<String>); 2] {
+        let qv = vec![1.0; dataset::DIM as usize];
+        let by_vector = vector_candidates(ds, &qv, 10, Some(filter)).await.unwrap();
+        let by_text = fts_candidates(ds, "narwhal", 10, Some(filter)).await.unwrap();
+        [("vector", by_vector), ("text", by_text)].map(|(leg, hits)| {
+            let mut sessions: Vec<String> = hits.into_iter().map(|(_, h)| h.session_id).collect();
+            sessions.sort();
+            (leg, sessions)
+        })
+    }
+
+    #[tokio::test]
+    async fn a_model_keeps_the_turns_that_carry_its_exact_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let turns = [
+            ("exact", Some("Qwen/Qwen3.8-27B")),
+            ("suffixed", Some("Qwen/Qwen3.8-27B-FP8")),
+            ("unprefixed", Some("Qwen3.8-27B")),
+            ("lowercase", Some("qwen/qwen3.8-27b")),
+            ("unnamed", None),
+        ]
+        .map(|(session, model)| Turn {
+            model: model.map(String::from),
+            ..text_turn(session, 0, "assistant", "A narwhal parses transcripts.")
+        });
+        let mut ds = memory_of(&turns, dir.path()).await;
+        dataset::build_indexes(&mut ds, |_| {}).await.unwrap();
+        for (model, want) in [
+            ("Qwen/Qwen3.8-27B", &["exact"][..]),
+            ("Qwen3.8-27B", &["unprefixed"]),
+            ("Qwen/Qwen3.8", &[]),
+            ("Qwen/%", &[]),
+        ] {
+            let filter = build_where("text", None, &[], Some(model), None, &DayRange::default()).unwrap();
+            for (leg, sessions) in sessions_found(&ds, &filter).await {
+                assert_eq!(sessions, want, "{leg} search for {model}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn a_repo_keeps_the_turns_whose_checkout_names_it_among_its_remotes() {
         let dir = tempfile::tempdir().unwrap();
@@ -2423,7 +2483,6 @@ mod tests {
             dir.path(),
         )
         .await;
-        let qv = vec![1.0; dataset::DIM as usize];
         for (repo, want) in [
             ("acme/widget", &["fork"][..]),
             ("upstream/widget", &["fork"]),
@@ -2433,20 +2492,16 @@ mod tests {
             ("acme/widge_", &[]),
             ("acme/%", &[]),
         ] {
-            let filter = build_where("text", None, &[], Some(repo), &DayRange::default()).unwrap();
+            let filter = build_where("text", None, &[], None, Some(repo), &DayRange::default()).unwrap();
             // Both legs prefilter, so each must keep exactly the repo's turns on its own.
-            let by_vector = vector_candidates(&ds, &qv, 10, Some(&filter)).await.unwrap();
-            let by_text = fts_candidates(&ds, "narwhal", 10, Some(&filter)).await.unwrap();
-            for (leg, hits) in [("vector", by_vector), ("text", by_text)] {
-                let mut sessions: Vec<String> = hits.into_iter().map(|(_, h)| h.session_id).collect();
-                sessions.sort();
+            for (leg, sessions) in sessions_found(&ds, &filter).await {
                 assert_eq!(sessions, want, "{leg} search for {repo}");
             }
         }
     }
 
     #[tokio::test]
-    async fn a_repo_on_a_memory_without_the_column_is_refused() {
+    async fn a_filter_on_a_column_the_memory_lacks_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let memory = Memory::parse(&dir.path().to_string_lossy());
         let mut ds = memory_of_repos(
@@ -2454,18 +2509,21 @@ mod tests {
             Path::new(&dataset::table_uri(memory.label())),
         )
         .await;
-        ds.drop_columns(&["repo"]).await.unwrap();
-        let search = Search::new(
-            "narwhal".into(),
-            DEFAULT_CANDIDATES,
-            RecallFilter {
-                repo: Some("acme/widget".into()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let err = search.candidates(&memory, &|_| ()).await.err().expect("a refusal");
-        assert!(err.to_string().contains("predates the repo facet"), "{err}");
+        ds.drop_columns(&["model", "repo"]).await.unwrap();
+        let model = RecallFilter {
+            model: Some("Qwen/Qwen3.8-27B".into()),
+            ..Default::default()
+        };
+        let repo = RecallFilter {
+            repo: Some("acme/widget".into()),
+            ..Default::default()
+        };
+        for (column, filter) in [("model", model), ("repo", repo)] {
+            let search = Search::new("narwhal".into(), DEFAULT_CANDIDATES, filter).unwrap();
+            let err = search.candidates(&memory, &|_| ()).await.err().expect("a refusal");
+            let refusal = format!("predates the {column} facet");
+            assert!(err.to_string().contains(&refusal), "{err}");
+        }
     }
 
     #[tokio::test]

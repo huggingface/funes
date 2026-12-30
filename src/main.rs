@@ -403,6 +403,7 @@ async fn run() -> Result<()> {
                     block_type,
                     role,
                     harness,
+                    model: None,
                     repo,
                     since,
                     until,
