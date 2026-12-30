@@ -11,7 +11,8 @@
 //! Fail-closed: a scanner that can't run errors rather than reporting "clean".
 
 use anyhow::{anyhow, bail, Context, Result};
-use std::collections::HashSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,6 +30,9 @@ const PLAIN: &str = "PLAIN";
 ///   quotes/escapes stripped). [`excise`] redacts by byte-matching it (or its JSON-escaped form)
 ///   against the stored text. It says nothing about *where* the match is — an escaped or quoted key
 ///   won't match verbatim.
+/// - `combined` is trufflehog's `RawV2`: all the parts of a credential that has several, joined, and
+///   empty for one that has a single part. `raw` is then only one of the parts, and not always the
+///   secret one: for AWS it is the access key id, and the secret key is in `combined` alone.
 /// - `decoder` is the decoder trufflehog used to uncover the match (`PLAIN`, `BASE64`, …). `PLAIN`
 ///   means the secret bytes are in the text directly (possibly string-escaped); anything else means
 ///   it was inside an encoded region [`excise`] won't reconstruct, so that block is dropped, not redacted.
@@ -36,6 +40,7 @@ const PLAIN: &str = "PLAIN";
 pub struct Finding {
     pub detector: String,
     pub raw: String,
+    pub combined: String,
     pub decoder: String,
 }
 
@@ -184,6 +189,7 @@ fn parse_finding(line: &str) -> Result<(String, Finding)> {
         Finding {
             detector,
             raw: required_string("Raw")?,
+            combined: required_string("RawV2")?,
             decoder,
         },
     ))
@@ -260,15 +266,16 @@ pub struct Redaction {
     pub fully_redacted: bool,
 }
 
-/// Excise each finding's value from `text`, replacing it with `[REDACTED:<detector>]`. Takes findings
-/// from [`scan_blocks`] and never re-scans: it inserts a marker (never splices fragments together), so
-/// excision can't manufacture a new secret, and the fail-closed push gate re-scans every block before
-/// any upload regardless.
+/// Excise each finding's value from `text`, replacing it with `[REDACTED:<detector>]`, and the other
+/// parts of its credential with it ([`other_parts`]). Takes findings from [`scan_blocks`] and never
+/// re-scans: it inserts a marker (never splices fragments together), so excision can't manufacture a
+/// new secret. The push gate's re-scan is no net for a part left behind: a detector that needs both
+/// parts finds nothing once one is gone.
 pub fn excise(text: &str, findings: &[Finding]) -> Redaction {
-    let mut redacted = text.to_string();
+    let mut values: Vec<Value> = Vec::new();
     let mut removed_detectors = Vec::new();
     let mut fully_redacted = true;
-    let mut seen: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<(&str, &str)> = HashSet::new();
     for f in findings {
         // trufflehog normalizes a match's surrounding whitespace (a multiline key comes back with a
         // trailing newline the stored chunk lacks), so match on the trimmed value, not the raw.
@@ -277,7 +284,7 @@ pub fn excise(text: &str, findings: &[Finding]) -> Redaction {
             fully_redacted = false; // nothing to match on — can't excise it
             continue;
         }
-        if !seen.insert(needle.to_string()) {
+        if !seen.insert((needle, &f.combined)) {
             continue;
         }
         // Redact in place only when trufflehog found the secret directly in the text (the PLAIN
@@ -291,19 +298,112 @@ pub fn excise(text: &str, findings: &[Finding]) -> Redaction {
         } else {
             None
         };
-        match hit {
-            Some(form) => {
-                redacted = redacted.replace(&form, &format!("[REDACTED:{}]", f.detector));
-                removed_detectors.push(f.detector.clone());
+        let Some(form) = hit else {
+            fully_redacted = false;
+            continue;
+        };
+        values.push(Value {
+            form,
+            detector: &f.detector,
+            alone: false,
+        });
+        removed_detectors.push(f.detector.clone());
+        for part in other_parts(f) {
+            match candidate_forms(&part).iter().find_map(|form| words_in(text, form)) {
+                Some(words) => values.extend(words.into_iter().map(|form| Value {
+                    form,
+                    detector: &f.detector,
+                    alone: true,
+                })),
+                None => fully_redacted = false,
             }
-            None => fully_redacted = false,
         }
     }
+    // Longest first: replacing a value that sits inside another would leave the rest of the longer one.
+    // Twice, as a part written right against `raw` stands alone only once that is gone.
+    values.sort_by_key(|v| Reverse(v.form.len()));
+    let text = values.iter().chain(&values).fold(text.to_string(), |text, v| {
+        let marker = format!("[REDACTED:{}]", v.detector);
+        if !v.alone {
+            return text.replace(&v.form, &marker);
+        }
+        let (mut out, mut copied) = (String::new(), 0);
+        for at in places_alone(&text, &v.form) {
+            out += &text[copied..at];
+            out += &marker;
+            copied = at + v.form.len();
+        }
+        out + &text[copied..]
+    });
     Redaction {
-        text: redacted,
+        text,
         removed_detectors,
         fully_redacted,
     }
+}
+
+/// A value to excise. `alone` for one that may be as short as a user name (`sa`): it goes only where
+/// it stands on its own, not where it is part of a word (`same`).
+struct Value<'a> {
+    form: String,
+    detector: &'a str,
+    alone: bool,
+}
+
+/// What `f.combined` holds beside `f.raw`. Detectors join the parts of a credential each in its own
+/// way: as a JSON object, or end to end with or without a `:` between them. The address of the
+/// service is left out: it is no secret, and trufflehog adds a default one the text never had
+/// (`https://gitlab.com`). So is the path of a URL that has a password in it, the only thing the `URI`
+/// detector adds to `raw`.
+fn other_parts(f: &Finding) -> Vec<String> {
+    if f.detector == "URI" {
+        return Vec::new();
+    }
+    let parts: Vec<String> = match serde_json::from_str::<BTreeMap<String, String>>(&f.combined) {
+        Ok(fields) => fields.into_values().collect(),
+        Err(_) => f.combined.split(f.raw.trim()).map(str::to_string).collect(),
+    };
+    parts
+        .into_iter()
+        .filter(|p| {
+            let p = p.trim_start_matches(':');
+            !p.starts_with("https://") && !p.starts_with("http://")
+        })
+        .collect()
+}
+
+/// `joined` cut into the pieces `text` holds, each as long as it can be: nothing marks where one part
+/// of a credential ends and the next begins, but in the text each stands on its own. A piece starts
+/// and ends on a letter or digit, so that `user:` in one place is `user` in another. `None` when some
+/// of it is not in the text, a secret trufflehog decoded for one (`%2F` read as `/`): what can't be
+/// found can't be redacted.
+fn words_in(text: &str, joined: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut rest = joined;
+    loop {
+        rest = rest.trim_start_matches(|c: char| !c.is_alphanumeric());
+        if rest.is_empty() {
+            return Some(words);
+        }
+        let word = rest
+            .char_indices()
+            .map(|(i, c)| &rest[..i + c.len_utf8()])
+            .take_while(|prefix| text.contains(prefix))
+            .filter(|prefix| prefix.ends_with(char::is_alphanumeric) && places_alone(text, prefix).next().is_some())
+            .last()?;
+        words.push(word.to_string());
+        rest = &rest[word.len()..];
+    }
+}
+
+/// Where `text` holds `word`, which starts and ends on a letter or digit, with none running on from
+/// either end. The `n` of an escaped newline (`\nword`) is not one.
+fn places_alone<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(word).map(|(at, _)| at).filter(move |at| {
+        let (before, after) = (&text[..*at], &text[at + word.len()..]);
+        let escape = ["\\n", "\\r", "\\t"].iter().any(|e| before.ends_with(e));
+        (escape || !before.ends_with(char::is_alphanumeric)) && !after.starts_with(char::is_alphanumeric)
+    })
 }
 
 /// The byte forms a secret value can take in stored text: the canonical value trufflehog reports
@@ -354,7 +454,16 @@ mod tests {
         Finding {
             detector: detector.to_string(),
             raw: raw.to_string(),
+            combined: String::new(),
             decoder: "PLAIN".into(),
+        }
+    }
+
+    /// A credential of several parts: `raw` is the one trufflehog reports, `combined` all of them.
+    fn multipart(detector: &str, raw: &str, combined: &str) -> Finding {
+        Finding {
+            combined: combined.to_string(),
+            ..finding(detector, raw)
         }
     }
 
@@ -458,6 +567,7 @@ mod tests {
         let finding = Finding {
             detector: "PrivateKey".into(),
             raw: "-----BEGIN-----\nABC\n-----END-----".into(), // real newlines
+            combined: String::new(),
             decoder: "PLAIN".into(),
         };
         let r = excise(stored, &[finding]);
@@ -474,12 +584,133 @@ mod tests {
         let finding = Finding {
             detector: "Generic".into(),
             raw: "SEKRET".into(),
+            combined: String::new(),
             decoder: "BASE64".into(),
         };
         let r = excise(stored, &[finding]);
         assert_eq!(r.text, stored, "a non-PLAIN finding is never redacted in place");
         assert!(r.removed_detectors.is_empty());
         assert!(!r.fully_redacted, "an encoded secret must mark the text for dropping");
+    }
+
+    #[test]
+    fn excise_redacts_every_part_of_a_credential() {
+        // `raw` first, last, in the middle, and absent from `combined`; joined with `:`, with
+        // nothing, and as JSON.
+        for (raw, combined) in [
+            ("KEYID1", "KEYID1:s3cr/et+A"),
+            ("KEYID1", "KEYID1s3cr/et+A"),
+            ("KEYID1", "s3cr/et+AKEYID1"),
+            ("KEYID1", "cloud9:KEYID1:s3cr/et+A"),
+            ("KEYID1", "KEYID1:s3cr/et+A:sess10n=="),
+            ("KEYID1", "cloud9s3cr/et+A"),
+            ("KEYID1", r#"{"id":"KEYID1","key":"s3cr/et+A"}"#),
+        ] {
+            let text = "id=KEYID1\nkey=s3cr/et+A\nname=cloud9\ntoken=sess10n==\n";
+            let r = excise(text, &[multipart("AWS", raw, combined)]);
+            assert!(r.fully_redacted, "{combined}: {}", r.text);
+            assert!(
+                !r.text.contains("KEYID1") && !r.text.contains("s3cr"),
+                "{combined}: {}",
+                r.text
+            );
+            assert_eq!(
+                r.text.contains("sess10n"),
+                !combined.contains("sess10n"),
+                "{combined}: {}",
+                r.text
+            );
+        }
+    }
+
+    #[test]
+    fn excise_redacts_a_part_written_both_joined_and_alone() {
+        for (raw, combined) in [("s3cr/et+A", "KEYID1:s3cr/et+A"), ("KEYID1", "KEYID1s3cr/et+A")] {
+            let r = excise(
+                "KEYID1:s3cr/et+A KEYID1s3cr/et+A key=s3cr/et+A id=KEYID1",
+                &[multipart("Twilio", raw, combined)],
+            );
+            assert!(r.fully_redacted);
+            assert!(!r.text.contains("KEYID1") && !r.text.contains("s3cr"), "{}", r.text);
+        }
+    }
+
+    #[test]
+    fn excise_redacts_a_short_part_only_where_it_stands_alone() {
+        let r = excise(
+            r"user=sa\nsa\npass=s3cret, the same for usage",
+            &[multipart("Db", "s3cret", "sa:s3cret")],
+        );
+        assert_eq!(
+            r.text,
+            r"user=[REDACTED:Db]\n[REDACTED:Db]\npass=[REDACTED:Db], the same for usage"
+        );
+        assert!(r.fully_redacted);
+    }
+
+    #[test]
+    fn excise_keeps_the_path_of_a_url_that_holds_a_password() {
+        let url = "https://me:s3cret@example.com";
+        let r = excise(
+            &format!("curl {url}/api # the api"),
+            &[multipart("URI", url, &format!("{url}/api"))],
+        );
+        assert_eq!(r.text, "curl [REDACTED:URI]/api # the api");
+        assert!(r.fully_redacted);
+    }
+
+    #[test]
+    fn excise_redacts_two_secrets_that_share_a_key_id() {
+        let r = excise(
+            "KEYID1 old=s3cretA new=s3cretB",
+            &[
+                multipart("AWS", "KEYID1", "KEYID1:s3cretA"),
+                multipart("AWS", "KEYID1", "KEYID1:s3cretB"),
+            ],
+        );
+        assert_eq!(r.text, "[REDACTED:AWS] old=[REDACTED:AWS] new=[REDACTED:AWS]");
+        assert!(r.fully_redacted);
+    }
+
+    #[test]
+    fn excise_drops_a_credential_with_a_part_the_text_spells_otherwise() {
+        // trufflehog reads `%2F` as `/`, so the secret it reports is not in the text as such.
+        let r = excise("KEYID1 s3cr%2Fet", &[multipart("AWS", "KEYID1", "KEYID1:s3cr/et")]);
+        assert!(
+            !r.fully_redacted,
+            "a part left in the text must mark it for dropping: {}",
+            r.text
+        );
+    }
+
+    #[test]
+    fn excise_ignores_an_address_the_text_never_had() {
+        let r = excise(
+            "token=glpat-x1",
+            &[multipart("Gitlab", "glpat-x1", "glpat-x1https://gitlab.com")],
+        );
+        assert_eq!(r.text, "token=[REDACTED:Gitlab]");
+        assert!(r.fully_redacted);
+    }
+
+    #[test]
+    fn an_aws_secret_key_goes_with_its_key_id() {
+        let Ok(scanner) = Trufflehog::find() else {
+            eprintln!("skip: trufflehog not found");
+            return;
+        };
+        // Made up, and in pieces so that no scanner takes this file for one that holds a credential.
+        let id = ["AKIA", "2IBYYURL", "7B6KJ6HB"].concat();
+        let secret = ["qsxRpvED5hJRaOvRTYZP", "NvS/I4k9GvvK9JkmW378"].concat();
+        let text = format!("export AWS_ACCESS_KEY_ID={id}\nexport AWS_SECRET_ACCESS_KEY={secret}");
+        let found = scanner.scan(&[&text]).expect("scan");
+        assert_eq!(detectors(&found[0]), vec!["AWS".to_string()]);
+        let r = excise(&text, &found[0]);
+        assert_eq!(
+            r.text,
+            "export AWS_ACCESS_KEY_ID=[REDACTED:AWS]\nexport AWS_SECRET_ACCESS_KEY=[REDACTED:AWS]"
+        );
+        assert!(r.fully_redacted);
     }
 
     #[test]
