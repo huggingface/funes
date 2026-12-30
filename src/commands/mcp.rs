@@ -224,6 +224,7 @@ impl Funes {
                         block_type,
                         role,
                         harness,
+                        model: None,
                         repo,
                         since,
                         until,
