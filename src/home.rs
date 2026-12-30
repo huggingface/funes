@@ -22,16 +22,9 @@ pub fn dir() -> PathBuf {
     user().unwrap_or_default().join(".funes")
 }
 
-/// The local memory. An earlier funes kept it at `<home>/store`, which is renamed here once, when
-/// this path doesn't exist yet. Best-effort: a failed rename leaves the old memory unfound, which
-/// reads as "no index yet".
+/// The local memory.
 pub fn memory_dir() -> PathBuf {
-    let memory = dir().join("memory");
-    let legacy = dir().join("store");
-    if legacy.is_dir() && !memory.exists() {
-        let _ = std::fs::rename(&legacy, &memory);
-    }
-    memory
+    dir().join("memory")
 }
 
 /// Every integration's spool, one directory per integration id.
