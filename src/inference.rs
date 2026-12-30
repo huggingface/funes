@@ -342,6 +342,19 @@ pub(crate) fn embed_batched(
     texts: &[&str],
     mut on_batch: impl FnMut(usize),
 ) -> Result<Vec<Vec<f32>>> {
+    embed_while(embedder, texts, |done| {
+        on_batch(done);
+        true
+    })
+}
+
+/// [`embed_batched`], stopping after the batch for which `keep_going(embedded_so_far)` returns
+/// false: the vectors of the texts embedded by then, in input order.
+pub(crate) fn embed_while(
+    embedder: &mut dyn Embedder,
+    texts: &[&str],
+    mut keep_going: impl FnMut(usize) -> bool,
+) -> Result<Vec<Vec<f32>>> {
     let mut vectors: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
     // Asked per call: the first call may bring up a faster backend that wants larger ones.
     while vectors.len() < texts.len() {
@@ -354,7 +367,9 @@ pub(crate) fn embed_batched(
             end - vectors.len()
         );
         vectors.extend(batch);
-        on_batch(vectors.len());
+        if !keep_going(vectors.len()) {
+            break;
+        }
     }
     Ok(vectors)
 }

@@ -11,7 +11,7 @@
 use super::compact;
 use crate::chunk::{self, Tier};
 use crate::home;
-use crate::inference::{self, embed_batched, Embedder};
+use crate::inference::{self, embed_while, Embedder};
 use crate::memory::dataset::{self, build_batch, model};
 use crate::memory::lock;
 use crate::memory::Memory;
@@ -844,7 +844,8 @@ struct PendingEmbeddings {
     total: usize,
 }
 
-/// Embed pending rows in tier order, stopping between fills when `keep_going` declines.
+/// Embed pending rows in tier order, stopping between embed calls when `keep_going` declines: a
+/// fill cut short writes the rows it embedded, and the rest stay pending.
 /// Progress is cumulative across tiers; a completed pass needs no continuation decision.
 async fn embed_pending(
     ds: &mut Dataset,
@@ -866,8 +867,9 @@ async fn embed_pending(
             if rows_to_fill.len() < fill_rows && n + 1 < sessions.len() {
                 continue;
             }
-            fill(ds, embedder, &rows_to_fill).await?;
-            embedded += rows_to_fill.len();
+            let filled = fill(ds, embedder, &rows_to_fill, |done| keep_going(embedded + done)).await?;
+            let stopped = filled < rows_to_fill.len();
+            embedded += filled;
             rows_to_fill.clear();
             let tier_done = embedded - before;
             eprintln!(
@@ -875,7 +877,7 @@ async fn embed_pending(
                 tier.label(),
                 tier_done as f64 / t0.elapsed().as_secs_f64().max(0.001)
             );
-            if embedded < pending.total && !keep_going(embedded) {
+            if stopped || (embedded < pending.total && !keep_going(embedded)) {
                 return Ok(embedded);
             }
         }
@@ -883,19 +885,27 @@ async fn embed_pending(
     Ok(embedded)
 }
 
-/// Embed stored text and fill the vectors at `row_ids` in place.
-async fn fill(ds: &mut Dataset, embedder: &mut dyn Embedder, row_ids: &[u64]) -> Result<()> {
+/// Embed stored text and fill the vectors at `row_ids` in place. After each embed call but the
+/// last, `keep_going(embedded)` says whether to go on: once it declines, only the rows embedded so
+/// far are filled. Returns how many rows it filled.
+async fn fill(
+    ds: &mut Dataset,
+    embedder: &mut dyn Embedder,
+    row_ids: &[u64],
+    mut keep_going: impl FnMut(usize) -> bool,
+) -> Result<usize> {
     let rows = dataset::take_rows(ds, row_ids, &["id", "text"]).await?;
     let (id, text) = (dataset::strs(&rows, "id"), dataset::strs(&rows, "text"));
     let ids: Vec<&str> = (0..rows.num_rows()).map(|i| id.get(i)).collect();
     let texts: Vec<&str> = (0..rows.num_rows()).map(|i| text.get(i)).collect();
     let n = texts.len();
-    let vectors = embed_batched(embedder, &texts, |done| {
+    let vectors = embed_while(embedder, &texts, |done| {
         eprint!("\r    embedding {done}/{n}   ");
         let _ = std::io::stderr().flush();
+        done == n || keep_going(done)
     })?;
-    *ds = dataset::fill_vectors(ds, &ids, &vectors).await?;
-    Ok(())
+    *ds = dataset::fill_vectors(ds, &ids[..vectors.len()], &vectors).await?;
+    Ok(vectors.len())
 }
 
 async fn pending_embeddings(ds: &Dataset) -> Result<PendingEmbeddings> {
@@ -933,11 +943,11 @@ pub async fn run_index_roots(
 }
 
 /// The wall-clock budget a budgeted run gives itself: it stops at the first unit-batch or
-/// embed-fill boundary past this. Deeper tiers and older sessions backfill on later runs.
+/// embed-call boundary past this. Deeper tiers and older sessions backfill on later runs.
 const INDEX_BUDGET_SECS: u64 = 60;
 
 /// Rows embedded per fill, at least (a fast embedder's fills are larger). A fill rewrites the vector
-/// column of every fragment it touches, so fills span whole sessions and are not cut small.
+/// column of every fragment it touches, so fills span whole sessions unless a run stops inside one.
 const EMBED_BATCH: usize = 512;
 
 /// What a budgeted run does when the budget expires with work still owed.
@@ -953,7 +963,7 @@ enum Finish {
 
 /// Build/update the local index from spools, budgeted and rows first: every owed unit
 /// is written first, then the pending embeddings text → tool_use → tool_result, stopping at the
-/// first unit-batch or embed-fill boundary past the budget. The no-path `funes index` advances the
+/// first unit-batch or embed-call boundary past the budget. The no-path `funes index` advances the
 /// backfill one bounded step per run; an interactive run offers to finish the rest; `yes` finishes it
 /// without asking.
 pub async fn run_index_budgeted(
@@ -987,7 +997,7 @@ fn go_on(finish: Finish, interactive: bool, remaining: Duration) -> bool {
 }
 
 /// Drive `sources` rows first — every owed unit's rows, then the pending embeddings tier by tier —
-/// checking the budget after each unit batch and each fill; `finish` says what to do when it
+/// checking the budget after each unit batch and each embed call. `finish` says what to do when it
 /// expires with work left. The owed units come from state alone (no reading) and the pending rows
 /// from the memory, so the plan reflects what this run actually owes.
 async fn run_budgeted(sources: Vec<Box<dyn source::TraceSource>>, no_thinking: bool, finish: Finish) -> Result<()> {
@@ -1092,7 +1102,8 @@ async fn index_sources(sources: Vec<Box<dyn source::TraceSource>>, no_thinking: 
     let t0 = Instant::now();
     let embedded = indexer
         .embed_pending(&pending, |embedded| {
-            if !probe {
+            // One embed call is too few rows to time the whole run, so wait for a fill's worth.
+            if !probe || embedded < EMBED_BATCH {
                 return true;
             }
             probe = false;
@@ -1363,31 +1374,42 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn embedding_stops_between_fills_and_resumes_from_the_memory() {
+    async fn embedding_stops_between_embed_calls_and_resumes_from_the_memory() {
         let dir = tempfile::tempdir().unwrap();
         let tiers = [("text", EMBED_BATCH + 1), ("tool_use", 1), ("tool_result", 1)];
         let mut ds = unembedded_memory(dir.path(), &tiers).await;
         let mut embedder = TestEmbedder::default();
+        let per_call = embedder.batch_size();
+        assert!(per_call < EMBED_BATCH, "the first fill spans more than one embed call");
 
-        // Declining after the first fill stops inside the text tier.
+        // Declining after the first embed call cuts the first fill short: the rows that call
+        // embedded are filled, and the rest of the fill stays pending.
         let pending = pending_embeddings(&ds).await.unwrap();
         let embedded = embed_pending(&mut ds, &mut embedder, &pending, |_| false)
             .await
             .unwrap();
-        assert_eq!(embedded, EMBED_BATCH);
+        assert_eq!(embedded, per_call);
+        assert_eq!(
+            ds.count_rows(Some("vector IS NOT NULL".into())).await.unwrap(),
+            per_call
+        );
 
-        // The memory says what is left; progress counts across tiers, checked at each fill but
-        // the last. Declining at a tier boundary leaves the later tiers owed.
+        // The memory says what is left. Progress counts across tiers, checked after each embed call
+        // but the last. Declining at a tier boundary leaves the later tiers owed.
         let pending = pending_embeddings(&ds).await.unwrap();
-        assert_eq!(pending.total, 3);
+        let left_in_text = EMBED_BATCH + 1 - per_call;
+        assert_eq!(pending.total, left_in_text + 2);
         let mut checks = Vec::new();
         let embedded = embed_pending(&mut ds, &mut embedder, &pending, |done| {
             checks.push(done);
-            done < 2
+            done < left_in_text + 1
         })
         .await
         .unwrap();
-        assert_eq!((embedded, checks), (2, vec![1, 2]));
+        assert_eq!(
+            (embedded, checks),
+            (left_in_text + 1, vec![per_call, left_in_text, left_in_text + 1])
+        );
         assert!(pending_embeddings(&ds)
             .await
             .unwrap()
