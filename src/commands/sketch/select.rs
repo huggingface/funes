@@ -949,6 +949,27 @@ mod tests {
     }
 
     #[test]
+    fn a_block_vector_weighs_each_split_by_the_chars_it_adds() {
+        let second = RawRow {
+            id: "id-1-split".into(),
+            split_idx: 1,
+            vector: Some(vec![0.0, 1.0]),
+            ..raw_row(1, "漢字")
+        };
+        let units = reconstruct_units(&[raw_row(1, "ab漢"), second]).unwrap();
+        assert_eq!(units.len(), 1);
+        assert_eq!(units[0].text, "ab漢字");
+        // The splits add 3 chars and 1. Counting bytes would weigh them 5 and 3, and counting the
+        // shared 漢 twice 3 and 2.
+        let expected = normalize(vec![3.0, 1.0]).unwrap();
+        let vector = units[0].vector.as_ref().unwrap();
+        assert!(
+            vector.iter().zip(&expected).all(|(v, e)| (v - e).abs() < 1e-6),
+            "{vector:?}"
+        );
+    }
+
+    #[test]
     fn source_fingerprint_invalidates_growth_and_same_count_rewrites() {
         let original = vec![raw_row(1, "original")];
         let original_fingerprint = fingerprint(&original);
