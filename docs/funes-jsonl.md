@@ -44,7 +44,7 @@ Re-emit the file, or upgrade funes, and it is read again.
 | `harness` | string | yes | the producer's id: lowercase letters, digits, `-` (preferred) or `_` — `opencode`, `cline`, `github`. A stored facet; `recall --harness` filters on it. |
 | `cwd` | string | no | the working directory the conversation ran in, *as a path on the indexing machine*. Stored as given, and funes derives the `workdir` and `repo` facets from it (`git -C <cwd> remote -v`). Absent → no repo facet. |
 | `parent_uuid` | string | no | the turn this one replies to. Stored; not used for ranking. |
-| `model` | string | no | the model that produced this turn, as its harness recorded it (non-empty when set). Stored, not used for ranking. |
+| `model` | string | no | the model that produced this turn, as its harness recorded it (non-empty when set). A stored facet; `recall --model` filters on it. |
 | `blocks` | array | yes | the turn's content, **complete and in order**. May be empty; an empty turn contributes no rows. |
 
 ## The block

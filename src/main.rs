@@ -54,6 +54,10 @@ enum Cmd {
         /// `claude_code`).
         #[arg(long)]
         harness: Option<String>,
+        /// Restrict to turns this model wrote, by its exact id as the turns carry it (prompts and
+        /// tool results carry none).
+        #[arg(long)]
+        model: Option<String>,
         /// Restrict to turns whose checkout resolved to this repo (`owner/name`).
         #[arg(long, value_name = "OWNER/NAME")]
         repo: Option<String>,
@@ -386,6 +390,7 @@ async fn run() -> Result<()> {
             block_type,
             role,
             harness,
+            model,
             repo,
             since,
             until,
@@ -403,7 +408,7 @@ async fn run() -> Result<()> {
                     block_type,
                     role,
                     harness,
-                    model: None,
+                    model,
                     repo,
                     since,
                     until,

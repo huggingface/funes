@@ -80,6 +80,7 @@ own. The row is as stable as the agent format.
 | `--type` | — | restrict to `text \| thinking \| tool_use \| tool_result` |
 | `--role` | — | restrict to one role, as the turns carry it (an agent's turns say `user \| assistant \| tool \| system`) |
 | `--harness` | — | restrict to one harness facet, as the turns carry it (`claude` also matches the older `claude_code`) |
+| `--model` | — | restrict to turns this model wrote, by its exact id as the turns carry it |
 | `--repo` | — | restrict to turns whose checkout resolved to this `owner/name` |
 | `--since` / `--until` | — | restrict to turns on or after / on or before a `YYYY-MM-DD` |
 | `--memory` | the bound memory, else local | the memory to read, as it stands (see below) |
@@ -92,7 +93,10 @@ in the fused order. Ranking weighs relevance, not age: for the latest
 word on a topic, pass `since`. A memory spans every repo its sessions ran in, so a question in
 general words can return passages from another project: `--repo` keeps to one. A checkout names
 all its remotes, so a fork's turns match its upstream too, and a turn whose checkout did not
-resolve matches no repo. Tool output is a `tool_result` block whatever the turn's role, and
+resolve matches no repo. `--model` compares the whole id: `Qwen3.8-27B` does not match
+`Qwen/Qwen3.8-27B`. Only the turns a model wrote carry an id, so a prompt or a tool result is never
+a hit. Neither is a turn whose harness recorded no model, or one indexed before funes stored it.
+Tool output is a `tool_result` block whatever the turn's role, and
 in Claude's sessions it arrives on `user` turns, so the user's own words are `--role user --type text`.
 
 ## Reading turns with `get`

@@ -44,6 +44,10 @@ pub struct RecallRequest {
         description = "Restrict to a harness facet, as the turns carry it (`claude` also matches the older `claude_code`)"
     )]
     pub harness: Option<String>,
+    #[schemars(
+        description = "Restrict to turns this model wrote, by its exact id as the turns carry it (prompts and tool results carry none)"
+    )]
+    pub model: Option<String>,
     #[schemars(description = "Restrict to turns whose checkout resolved to this repo, as `owner/name`")]
     pub repo: Option<String>,
     #[schemars(description = "Restrict to turns on or after this date, `YYYY-MM-DD`")]
@@ -207,6 +211,7 @@ impl Funes {
             block_type,
             role,
             harness,
+            model,
             repo,
             since,
             until,
@@ -224,7 +229,7 @@ impl Funes {
                         block_type,
                         role,
                         harness,
-                        model: None,
+                        model,
                         repo,
                         since,
                         until,
