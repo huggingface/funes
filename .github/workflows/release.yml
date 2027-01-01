@@ -158,7 +158,7 @@ jobs:
           rustup toolchain install --no-self-update
           rustup target add ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           # Keyed by profile: fat-LTO deps have different fingerprints than the fast profile's, so a
           # shared key would make each profile's build restore the other's artifacts and recompile.
@@ -250,7 +250,7 @@ jobs:
           rustup toolchain install --no-self-update
           rustup target add aarch64-apple-darwin
 
-      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           key: release-aarch64-apple-darwin-${{ env.PROFILE }}
 
@@ -306,7 +306,7 @@ jobs:
           rustup toolchain install --no-self-update
           rustup target add x86_64-pc-windows-msvc
 
-      - uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+      - uses: Swatinem/rust-cache@40880b8e0c0c94957362ab1608d2c2b424e2f026 # v2
         with:
           key: release-x86_64-pc-windows-msvc-${{ env.PROFILE }}
 
