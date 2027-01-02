@@ -1,7 +1,7 @@
 //! The encoders on an NVIDIA GPU: the embedder's BERT in [`bert`] and the reranker's ModernBERT in
 //! [`modernbert`]. Their matmuls run on cuBLAS, and everything else in the kernels of `kernels.cu`.
 //! This module holds what both share: the device and its stream, cuBLAS, the kernels, the buffers
-//! resident on the GPU, and a GPU's bring-up and fallback. Linux only: [`super::embedder`] and
+//! resident on the GPU, and a GPU's bring-up and fallback. Linux and Windows: [`super::embedder`] and
 //! [`super::reranker`] fall back to the CPU forward wherever the GPU cannot start. An encoder holds
 //! a context of its own, so dropping it gives the GPU back all it took.
 //!
@@ -51,10 +51,35 @@ const WARPS: u32 = 4;
 /// Threads per block in the elementwise kernels.
 const BLOCK: u32 = 256;
 
+/// cudarc probes several DLL names, including ones an NVIDIA installation need not have.
+/// A hook may run in any checkout. Exclude the working directory from the process's default
+/// DLL search once, before the first probe, keeping System32 and PATH.
+#[cfg(windows)]
+fn prepare_loader() -> bool {
+    use std::sync::OnceLock;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetDllDirectoryW(path: *const u16) -> i32;
+    }
+    static READY: OnceLock<bool> = OnceLock::new();
+    // SAFETY: a non-null pointer to a NUL-terminated empty string.
+    *READY.get_or_init(|| unsafe { SetDllDirectoryW([0u16].as_ptr()) != 0 })
+}
+
+#[cfg(not(windows))]
+fn prepare_loader() -> bool {
+    true
+}
+
+fn driver_present() -> bool {
+    // SAFETY: loading the driver library runs no code of it but its initializers.
+    prepare_loader() && unsafe { sys::is_culib_present() }
+}
+
 /// Whether this machine has an NVIDIA GPU funes could run on: a driver, and a device it sees.
 fn present() -> bool {
-    // SAFETY: loading the driver library runs no code of it but its initializers.
-    if !unsafe { cudarc::driver::sys::is_culib_present() } {
+    if !driver_present() {
         return false;
     }
     match driver::init() {
@@ -70,7 +95,7 @@ fn present() -> bool {
 #[cfg(test)]
 fn usable() -> bool {
     // SAFETY: loading the libraries runs no code of theirs but their initializers.
-    let loaded = unsafe { sys::is_culib_present() && cudarc::cublas::sys::is_culib_present() };
+    let loaded = driver_present() && unsafe { cudarc::cublas::sys::is_culib_present() };
     loaded && driver::init().is_ok() && driver::device::get_count().is_ok_and(|n| n > 0)
 }
 
@@ -106,11 +131,11 @@ impl Device {
     /// loaded. Fails where the driver or cuBLAS is missing, or the driver refuses the kernels.
     fn new() -> Result<Self> {
         // cudarc panics where a library it loads is missing: ask first.
-        if !unsafe { sys::is_culib_present() } {
-            anyhow::bail!("no NVIDIA driver (libcuda.so.1) on the library path");
+        if !driver_present() {
+            anyhow::bail!("no NVIDIA driver on the library path");
         }
         if !unsafe { cudarc::cublas::sys::is_culib_present() } {
-            anyhow::bail!("no cuBLAS (libcublas.so.13 or libcublas.so.12) on the library path");
+            anyhow::bail!("no cuBLAS 13 or 12 on the library path");
         }
         let ctx = own_context().context("starting GPU 0")?;
         // One stream, so nothing to synchronize between streams: buffers need no events.

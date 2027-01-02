@@ -1,6 +1,6 @@
 //! Score funes's inference backends against ONNX Runtime running each model's ONNX export: how
 //! closely the CPU forwards (`blas`) and the GPU forwards (`metal` in a macOS build, `cuda` in a
-//! Linux one with a GPU) reproduce its embeddings and its reranker scores, over the workloads
+//! Linux or Windows one with a GPU) reproduce its embeddings and its reranker scores, over the workloads
 //! `bench_models` times. ONNX is the reference, so the example needs it compiled in:
 //!
 //! ```text
@@ -43,14 +43,14 @@ fn backends(model: EmbeddingModel) -> Result<Vec<Backend>> {
             Box::new(funes::inference::metal::MetalReranker::new()?) as Box<dyn Reranker>,
         ),
     ];
-    #[cfg(all(feature = "cuda", target_os = "linux"))]
+    #[cfg(all(feature = "cuda", any(target_os = "linux", target_os = "windows")))]
     let backends = backends.into_iter().chain(cuda(model)).collect();
     Ok(backends)
 }
 
-/// The cuda backend, where a GPU starts. Every Linux build has cuda, GPU or not, so a GPU that
-/// does not start leaves a note, and the other backends are scored without it.
-#[cfg(all(feature = "cuda", target_os = "linux"))]
+/// The cuda backend, where a GPU starts. If the driver or cuBLAS is missing, leave a note
+/// and score the other backends without it.
+#[cfg(all(feature = "cuda", any(target_os = "linux", target_os = "windows")))]
 fn cuda(model: EmbeddingModel) -> Option<Backend> {
     let start = || -> Result<Backend> {
         Ok((

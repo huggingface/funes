@@ -215,6 +215,36 @@ mod tests {
     use super::*;
     use crate::inference::blas::modernbert::reference;
 
+    /// Exercise the default router even on a host without CUDA. A small call must not probe
+    /// the driver. A bulk call either starts the GPU or finishes on the CPU, as a failed GPU
+    /// call must also do on a machine with a working driver.
+    #[test]
+    fn hybrid_routes_bulk_calls_and_stays_on_cpu_after_failure() {
+        let mut hybrid = HybridReranker::new().unwrap();
+        let passages: Vec<_> = (0..GPU_MIN_PAIRS).map(|i| format!("passage {i}")).collect();
+        let texts: Vec<_> = passages.iter().map(String::as_str).collect();
+        hybrid.rerank("passage", &texts[..GPU_MIN_PAIRS - 1]).unwrap();
+        assert!(matches!(hybrid.gpu, Gpu::Untried));
+
+        let cpu = hybrid.cpu().unwrap().rerank("passage", &texts).unwrap();
+        let bulk = hybrid.rerank("passage", &texts).unwrap();
+        assert_eq!(bulk.len(), texts.len());
+        if super::super::usable() {
+            let Gpu::Ready(gpu) = &mut hybrid.gpu else {
+                panic!("the bulk call did not use CUDA");
+            };
+            // Force a real error in the next forward, before the first kernel launch.
+            gpu.w.matrices.clear();
+        } else {
+            assert!(matches!(hybrid.gpu, Gpu::Unavailable));
+            assert_eq!(bulk, cpu);
+        }
+        assert_eq!(hybrid.rerank("passage", &texts).unwrap(), cpu);
+        assert!(matches!(hybrid.gpu, Gpu::Unavailable));
+        assert_eq!(hybrid.rerank("passage", &texts).unwrap(), cpu);
+        assert!(matches!(hybrid.gpu, Gpu::Unavailable));
+    }
+
     /// The GPU scores what transformers does, up to f16 matmuls: the card's pairs one query at a
     /// time, and the long pairs in one call, padded to their group's longest.
     #[test]

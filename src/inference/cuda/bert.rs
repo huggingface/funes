@@ -295,6 +295,29 @@ mod tests {
     use super::*;
     use crate::inference::blas::BlasEmbedder;
 
+    /// The GPU runners have the embedding models. Exercise the default router at the
+    /// boundary as well as the raw CUDA forward below.
+    #[test]
+    fn bulk_embedding_starts_cuda_at_the_threshold() {
+        if !super::super::usable() {
+            eprintln!("skipping: no CUDA GPU");
+            return;
+        }
+        let mut hybrid = Hybrid::new(EmbeddingModel::BgeSmallEn).unwrap();
+        let texts = ["a passage"; GPU_MIN_TEXTS];
+        hybrid.embed(&texts[..GPU_MIN_TEXTS - 1]).unwrap();
+        assert!(matches!(hybrid.gpu, Gpu::Untried));
+        hybrid.embed(&texts).unwrap();
+        let Gpu::Ready(gpu) = &mut hybrid.gpu else {
+            panic!("the bulk call did not use CUDA");
+        };
+        // Force the next call down the error path and check the same batch is retried.
+        gpu.w.matrices.clear();
+        let cpu = hybrid.cpu().unwrap().embed(&texts).unwrap();
+        assert_eq!(hybrid.embed(&texts).unwrap(), cpu);
+        assert!(matches!(hybrid.gpu, Gpu::Unavailable));
+    }
+
     /// The GPU embeds what the CPU forward does, for both models, across group sizes and padded
     /// lengths up to the 512-token cap, with a repeated text embedded once and handed back at each
     /// of its positions.

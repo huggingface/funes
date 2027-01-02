@@ -117,7 +117,7 @@ the compaction to merge, then the time the end of the run took.
 
 `bench_models.rs` times funes's embedder and reranker (gte-reranker-modernbert-base) on one
 backend: `--backend blas`, the default, runs the CPU forwards every build carries,
-`--backend metal` the GPU forwards of a macOS build, and `--backend cuda` those of a Linux build.
+`--backend metal` the GPU forwards of a macOS build, and `--backend cuda` those of a Linux or Windows build.
 `--model` names the embedding model, `BAAI/bge-small-en-v1.5` when omitted.
 
 ```sh
@@ -147,7 +147,7 @@ Edit the query or the workloads when investigating a particular regression.
 
 `score_models.rs` measures how closely funes's backends reproduce ONNX Runtime running each model's
 ONNX export: the CPU forwards (`blas`) and the GPU forwards (`metal` in a macOS build, `cuda` in a
-Linux one with a GPU), over the same seven workloads. ONNX is the reference, so the example needs
+Linux or Windows one with a GPU), over the same seven workloads. ONNX is the reference, so the example needs
 it compiled in:
 
 ```sh
