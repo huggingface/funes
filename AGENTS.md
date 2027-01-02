@@ -63,7 +63,7 @@ Inference has two backends behind the `Embedder`/`Reranker` traits (`src/inferen
 default `blas` (src/inference/blas.rs, hand-written forwards on Accelerate/faer) and the opt-in `onnx`
 (fastembed/ort). On macOS the default build also carries `metal` (src/inference/metal.rs): the same
 encoders as MPSGraphs in fp16, which the embedder hands calls of 32+ texts to and the reranker calls
-of 8+ pairs, falling back to `blas` where no GPU starts. On Linux it carries `cuda`
+of 8+ pairs, falling back to `blas` where no GPU starts. On Linux and Windows it carries `cuda`
 (src/inference/cuda.rs) the same way: matmuls on cuBLAS in fp16, the rest in the kernels of
 `cuda/kernels.cu`, the driver and cuBLAS loaded at run time, so the one binary falls back to `blas`
 on a machine without them. `cuda/kernels.ptx` is what `scripts/cuda-kernels.sh` compiles from
@@ -73,7 +73,7 @@ and `modernbert.rs` (gte-reranker-modernbert-base, the reranker). `onnx` runs th
 the ONNX export in gte's Hub repo. CI lints and unit-tests the default build on Linux, on macOS 15
 and on Windows, macOS with the faer seam compiled out and the other two with Accelerate's, and
 `onnx` on Linux: so also run `cargo clippy --all-targets --no-default-features --features onnx`
-before calling work done. CI's Linux runners have no NVIDIA GPU, so `cuda`'s GPU tests skip
+before calling work done. CI's Linux and Windows runners have no NVIDIA GPU, so `cuda`'s GPU tests skip
 there. `.github/workflows/cuda.yml` runs them on one of HF's GPU runners when a pull request
 changes the inference code or the dependencies, and `cargo test --lib cuda -- --nocapture` runs
 them on any GPU host.

@@ -5,8 +5,8 @@
 //! ```
 //!
 //! `--backend blas` (the default) times the CPU forwards every build carries, `--backend metal` the
-//! GPU forwards of a macOS build, and `--backend cuda` those of a Linux build. These are the forwards
-//! themselves: funes runs them behind a router that keeps a call on the CPU until it holds
+//! GPU forwards of a macOS build, and `--backend cuda` those of a Linux or Windows build. These are the
+//! forwards themselves: funes runs them behind a router that keeps a call on the CPU until it holds
 //! `GPU_MIN_TEXTS` texts or `GPU_MIN_PAIRS` pairs, and the two backends' startup and first calls are
 //! what those thresholds weigh. Each model's startup comes first: loading it, then its first call,
 //! which a one-shot process pays in full (the GPU uploads its weights, and Metal compiles a graph per
@@ -38,8 +38,8 @@ enum Backend {
     /// The GPU forwards, in a macOS build.
     #[cfg(all(feature = "metal", target_os = "macos"))]
     Metal,
-    /// The GPU forwards, in a Linux build.
-    #[cfg(all(feature = "cuda", target_os = "linux"))]
+    /// The GPU forwards, in a Linux or Windows build.
+    #[cfg(all(feature = "cuda", any(target_os = "linux", target_os = "windows")))]
     Cuda,
 }
 
@@ -49,7 +49,7 @@ impl Backend {
             Backend::Blas => "blas",
             #[cfg(all(feature = "metal", target_os = "macos"))]
             Backend::Metal => "metal",
-            #[cfg(all(feature = "cuda", target_os = "linux"))]
+            #[cfg(all(feature = "cuda", any(target_os = "linux", target_os = "windows")))]
             Backend::Cuda => "cuda",
         }
     }
@@ -59,7 +59,7 @@ impl Backend {
             Backend::Blas => Box::new(funes::inference::blas::BlasEmbedder::new(model)?),
             #[cfg(all(feature = "metal", target_os = "macos"))]
             Backend::Metal => Box::new(funes::inference::metal::MetalEmbedder::new(model)?),
-            #[cfg(all(feature = "cuda", target_os = "linux"))]
+            #[cfg(all(feature = "cuda", any(target_os = "linux", target_os = "windows")))]
             Backend::Cuda => Box::new(funes::inference::cuda::CudaEmbedder::new(model)?),
         })
     }
@@ -69,7 +69,7 @@ impl Backend {
             Backend::Blas => Box::new(funes::inference::blas::GteReranker::new()?),
             #[cfg(all(feature = "metal", target_os = "macos"))]
             Backend::Metal => Box::new(funes::inference::metal::MetalReranker::new()?),
-            #[cfg(all(feature = "cuda", target_os = "linux"))]
+            #[cfg(all(feature = "cuda", any(target_os = "linux", target_os = "windows")))]
             Backend::Cuda => Box::new(funes::inference::cuda::CudaReranker::new()?),
         })
     }

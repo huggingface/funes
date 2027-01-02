@@ -528,6 +528,25 @@ fn mean_pool(rows: &[f32], mask: &[i64], h: usize) -> Vec<f32> {
 mod tests {
     use super::*;
 
+    /// The feed-forward projection of 16 sequences padded to 89 tokens. On x86 the parallel
+    /// product in private-gemm-x86 0.1.20 could corrupt the last tile, making an embedding
+    /// depend on its neighbours. Small integers keep the reference dot products exact in f32.
+    #[test]
+    fn batched_projection_agrees_with_scalar_products() {
+        let (m, k, n) = (16 * 89, 384, 1536);
+        let x: Vec<_> = (0..m * k).map(|i| (((i * 31) ^ (i / 37)) % 61) as f32 - 30.0).collect();
+        let w: Vec<_> = (0..n * k).map(|i| (((i * 19) ^ (i / 21)) % 53) as f32 - 26.0).collect();
+        let mut y = vec![0.0; m * n];
+        matmul(&x, m, k, &w, n, &mut y);
+        // Include the first bad row and column seen on Windows, and both ends of the batch.
+        for i in [0, 1365, m - 1] {
+            for j in 0..n {
+                let dot: f32 = (0..k).map(|d| x[i * k + d] * w[j * k + d]).sum();
+                assert_eq!(y[i * n + j], dot, "row {i}, column {j}");
+            }
+        }
+    }
+
     /// A hand-built safetensors file: every f32 tensor comes back whole whatever order the header
     /// lists it in, a tensor of another dtype is skipped, and a file whose header and data disagree
     /// is refused instead of read.

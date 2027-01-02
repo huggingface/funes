@@ -55,6 +55,12 @@ winapi-util = "0.1"  # a file's index on its volume, the inode's stand-in in a t
 faer = { version = "0.24", optional = true, default-features = false, features = ["std", "rayon"] }  # GEMM ("std" pulls its fast x86 kernels)
 multiversion = { version = "0.8", optional = true }  # per-CPU clones of the vectorized exp
 
+# The `cuda` backend's bindings to the CUDA driver and cuBLAS, and its weight format. Both libraries
+# are loaded when a GPU is first asked for (dynamic-loading), so a build needs no CUDA toolkit and
+# its binary runs where they are missing. The 13.0 bindings look for cuBLAS 13 and then 12.
+cudarc = { version = "0.19", optional = true, default-features = false, features = ["std", "driver", "cublas", "nvrtc", "dynamic-loading", "cuda-13000", "f16"] }  # nvrtc: only for its Ptx type, nothing is compiled at run time
+half = { version = "2", optional = true }  # fp16 weights for the GPU
+
 # The `metal` backend's Objective-C bindings and its weight format.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", optional = true, features = ["exception"] }  # exception: catch what MPSGraph raises
@@ -62,13 +68,6 @@ objc2-foundation = { version = "0.3", optional = true }
 objc2-metal = { version = "0.3", optional = true }
 objc2-metal-performance-shaders = { version = "0.3", optional = true }
 objc2-metal-performance-shaders-graph = { version = "0.3", optional = true }  # the GPU encoders' graphs
-half = { version = "2", optional = true }  # fp16 weights for the GPU
-
-# The `cuda` backend's bindings to the CUDA driver and cuBLAS, and its weight format. Both libraries
-# are loaded when a GPU is first asked for (dynamic-loading), so a build needs no CUDA toolkit and
-# its binary runs where they are missing. The 13.0 bindings look for cuBLAS 13 and then 12.
-[target.'cfg(target_os = "linux")'.dependencies]
-cudarc = { version = "0.19", optional = true, default-features = false, features = ["std", "driver", "cublas", "nvrtc", "dynamic-loading", "cuda-13000", "f16"] }  # nvrtc: only for its Ptx type, nothing is compiled at run time
 half = { version = "2", optional = true }  # fp16 weights for the GPU
 
 [features]
@@ -87,7 +86,7 @@ metal = [
     "dep:objc2-metal-performance-shaders-graph",
     "dep:half",
 ]
-# The embedder and the reranker on an NVIDIA GPU (src/inference/cuda.rs), Linux only (a no-op
+# The embedder and the reranker on an NVIDIA GPU (src/inference/cuda.rs), Linux and Windows (a no-op
 # elsewhere). Like `metal`, they reuse the BLAS backend's loaders, and its CPU forwards for small calls.
 cuda = ["blas", "dep:cudarc", "dep:half"]
 # ONNX inference backend (fastembed/ort). When both backends are compiled in, `blas` is the one
@@ -105,7 +104,7 @@ path = "benchmark/bench_recall.rs"
 name = "bench_index"
 path = "benchmark/bench_index.rs"
 
-# Time the embedder and the reranker on one backend: blas, metal in a macOS build, cuda in a Linux one:
+# Time the embedder and the reranker on one backend: blas, metal in a macOS build, cuda in a Linux or Windows one:
 #   cargo run --release --example bench_models -- --backend metal
 [[example]]
 name = "bench_models"
